@@ -218,6 +218,8 @@ export function createTaraguchiController(ctx) {
             state.aiTask = null;
             log('開局終了。以降は通常の対局です');
             notify();
+            // 5手目後の交換判断に使った時間を、6手目の持ち時間に持ち越さない
+            restartPerMoveClock(nextColor);
             ctx.resumeNormalTurn(nextColor);
             return;
         }
