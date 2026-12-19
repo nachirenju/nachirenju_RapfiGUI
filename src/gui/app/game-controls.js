@@ -162,7 +162,8 @@ export function installGameControlMethods(proto) {
             if(this.moveHistory.length > 0) this.takebackMove(); 
     };
 
-    proto.startGame = function() {
+    proto.startGame = function(options = {}) {
+            const fromCurrentPosition = Boolean(options.fromCurrentPosition);
             // 研究モードがONなら強制終了しておく
             if (this.isResearchMode) {
                 this.stopResearchModeUi();
@@ -172,13 +173,15 @@ export function installGameControlMethods(proto) {
             this.clearRealtimeEval();
 
             // Taraguchi-10 は空の盤面から開始する
-            const openingRule = this.getOpeningRuleSetting();
-            if (!this.prepareTaraguchiStart()) return;
+            // 「この局面から」: 開局が済んでいれば通常の対局、途中なら開局の続きから
+            const openingRule = (fromCurrentPosition && this.moveHistory.length >= 5) ? 'standard' : this.getOpeningRuleSetting();
+            if (!fromCurrentPosition && !this.prepareTaraguchiStart()) return;
+            if (fromCurrentPosition) { this.taraguchiState = null; this.taraguchiOfferDraft = []; }
 
             //二局目以降設定ON時、盤面リセットの確認
            const shouldConfirm = document.getElementById('confResetBoard').checked;
 
-            if (this.hasPlayedOnce && this.moveHistory.length > 0) {
+            if (!fromCurrentPosition && this.hasPlayedOnce && this.moveHistory.length > 0) {
                 if (shouldConfirm) {
                     if (confirm("盤面をリセットして対局を開始しますか？\n\n[OK] = リセットして開始\n[キャンセル] = 現在の盤面から開始")) {
                         this.resetBoard();

@@ -44,6 +44,22 @@ export function getTaraguchiAreaRadius(moveNumber, fifthMode = null) {
     return null;
 }
 
+/**
+ * 開局の途中（5手未満）の局面として続けられるか。
+ * 黒から交互に打たれていて、各手がその手の着手範囲に入っていること。
+ */
+export function isResumableOpening(moves) {
+    if (!Array.isArray(moves) || moves.length === 0 || moves.length >= 5) return false;
+    const seen = new Set();
+    return moves.every((m, i) => {
+        const x = Number(m.x), y = Number(m.y), color = Number(m.color);
+        const key = `${x},${y}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return color === (i % 2 === 0 ? 1 : 2) && isInsideArea(x, y, getTaraguchiAreaRadius(i + 1));
+    });
+}
+
 export function isInsideArea(x, y, radius) {
     if (radius === null || radius === undefined) return true;
     return Math.abs(x - CENTER) <= radius && Math.abs(y - CENTER) <= radius;

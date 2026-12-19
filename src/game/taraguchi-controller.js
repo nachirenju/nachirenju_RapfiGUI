@@ -29,6 +29,7 @@ import {
     hasPositionSymmetry,
     getTaraguchiAreaRadius,
     isInsideArea,
+    isResumableOpening,
     normalizeOpeningRule,
     pickBalancedFifthMove,
     pickAiFourthMove,
@@ -57,7 +58,9 @@ export function createTaraguchiController(ctx) {
     function start(rule, initialStones = []) {
         sessionSeq++;
         const normalized = normalizeOpeningRule(rule);
-        if (normalized !== OPENING_RULES.TARAGUCHI10 || (initialStones && initialStones.length > 0)) {
+        const stones = initialStones || [];
+        // 石がある局面からは、開局の途中（5手未満・範囲内）のときだけ開局を続ける
+        if (normalized !== OPENING_RULES.TARAGUCHI10 || (stones.length > 0 && !isResumableOpening(stones))) {
             state = null;
             return false;
         }
@@ -583,12 +586,24 @@ export function createTaraguchiController(ctx) {
         return false;
     }
 
+    /** 対局開始時に呼ぶ。開局の途中から始めるときは、最後の手に対する交換判断から進める。 */
+    function beginOpening() {
+        if (!state) return;
+        const len = GameState.getMoveHistory().length;
+        if (len >= 1 && len <= 4) {
+            requestSwap(len);
+            return;
+        }
+        beginTurn();
+    }
+
     return {
         start,
         stop,
         isActive,
         isOpeningActive,
         beginTurn,
+        beginOpening,
         afterMove,
         getSearchOptions,
         onSearchComplete,

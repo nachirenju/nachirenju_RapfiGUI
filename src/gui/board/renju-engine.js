@@ -238,6 +238,7 @@ const LOGICAL_CANVAS_SIZE = 540;
         this.ctx.drawImage(this.bgCanvas, 0, 0, LOGICAL_CANVAS_SIZE, LOGICAL_CANVAS_SIZE);
         // Taraguchi-10 開局中の着手範囲（石より下）
         if (this.drawTaraguchiArea) this.drawTaraguchiArea();
+        if (this.updateTaraguchiStartButtons) this.updateTaraguchiStartButtons();
 
         // 2. 石を描画
         this.moveHistory.forEach((move, index) => {

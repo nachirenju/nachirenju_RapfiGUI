@@ -651,12 +651,18 @@ body {
         .nav-row-actions .tg-btn { min-width: 84px; font-weight: bold; touch-action: manipulation; }
         .nav-row-actions .tg-btn-primary { background: #2563eb !important; border-color: #1d4ed8 !important; color: #fff !important; }
         .nav-row-actions .tg-btn:disabled { opacity: 0.5; cursor: default; }
+        /* 「読み筋」は研究モード中だけ表示する */
+        .nav-row-actions:not(.research-on) .pv-action { display: none !important; }
+        /* Taraguchi-10 終局後: 「新規開始」「この局面から」 */
+        .nav-row-actions .tg-start-from-here { background: #0d9488 !important; border-color: #0f766e !important; color: #fff !important; }
         #status .tg-status-event { font-size: 12px; font-weight: normal; color: #64748b; }
         #status .tg-status-sub { font-size: 12px; font-weight: normal; color: #1d4ed8; }
         @media (max-width: 600px) {
             .settings-tabs { grid-template-columns: repeat(4, 1fr); }
             .settings-tabs .tab-btn { padding: 10px 2px; font-size: 12px; }
             .nav-row-actions .tg-btn { flex: 1 1 30%; min-height: 44px; font-size: 15px; }
+            .nav-row-actions.tg-ended #btnStart,
+            .nav-row-actions.tg-ended #btnStartFromHere { flex: 1 1 40%; min-height: 44px; font-size: 15px; font-weight: bold; }
         }
 
         #portalExportModal {
@@ -1179,6 +1185,7 @@ body {
                         <button id="btnSkipChallenge" class="nav-btn action-btn tg-hide-during-opening" style="display:none; background:#6f42c1; border-color:#59359a; color:white;" onclick="app.skipChallenge()" data-i18n="Skip">Skip</button>
                         <span id="taraguchiActions" style="display:none;"></span>
                         <button id="btnStart" class="nav-btn action-btn start-action" onclick="app.handleGameControl()" disabled>対局開始</button>
+                        <button id="btnStartFromHere" class="nav-btn action-btn start-action tg-start-from-here" style="display:none;" onclick="app.startGameFromCurrentPosition()">この局面から</button>
                         <button id="btnResearch" class="nav-btn action-btn research-action tg-hide-during-opening" onclick="app.toggleResearchMode()" disabled>研究</button>
                         <button class="nav-btn action-btn pv-action tg-hide-during-opening" onclick="app.togglePvWindow()">読み筋</button>
                         <button class="nav-btn action-btn analyze-action analyze-btn tg-hide-during-opening" onclick="app.startAnalysis()" disabled>解析</button>

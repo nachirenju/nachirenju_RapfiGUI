@@ -103,7 +103,7 @@ export function startInitialTurn(ctx, data, nextColor) {
         if (ctx.getAiVsAi()) ctx.setAiColorGlobal(nextColor);
         const playerStarts = !ctx.getAiVsAi() && ctx.getGlobalPlayerColor() === nextColor;
         ctx.sendToRenderer('game_started', { turn: playerStarts ? 'player' : 'rapfi', nextColor, playerTime: data.playerTime, aiTime: data.aiTime });
-        ctx.taraguchi.beginTurn();
+        ctx.taraguchi.beginOpening();
         return;
     }
 

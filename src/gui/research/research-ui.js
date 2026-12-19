@@ -408,6 +408,7 @@ export function installResearchMethods(proto) {
     this.isResearchMode = true;
     this.clearRealtimeEval();
     const btn = document.getElementById('btnResearch');
+    btn?.closest('.nav-row-actions')?.classList.add('research-on');
 
     if (btn) {
         btn.classList.add('active');
@@ -430,6 +431,9 @@ export function installResearchMethods(proto) {
         this.isResearchMode = false;
         this.clearRealtimeEval();
         const btn = document.getElementById('btnResearch');
+        // 「読み筋」ボタンは研究モード中だけ表示する
+        btn?.closest('.nav-row-actions')?.classList.remove('research-on');
+        this.closePvWindow();
         if (btn) {
             btn.classList.remove('active');
             btn.textContent = "研究モード";
