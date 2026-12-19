@@ -31,6 +31,7 @@ import { initializeAppBootstrap } from './app-bootstrap.js';
 import { initializeAppState } from './app-state.js';
 import { installGameControlMethods } from './game-controls.js';
 import { installReviewNavigationMethods } from './review-navigation.js';
+import { installTaraguchiUiMethods } from './taraguchi-ui.js';
 
 export class RapfiApp extends RenjuEngine {
     constructor() {
@@ -59,3 +60,4 @@ installResearchMethods(RapfiApp.prototype);
 installQuizListMethods(RapfiApp.prototype);
 installQuizPdfMethods(RapfiApp.prototype);
 installChallengeMethods(RapfiApp.prototype);
+installTaraguchiUiMethods(RapfiApp.prototype);

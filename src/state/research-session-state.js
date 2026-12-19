@@ -12,6 +12,8 @@ let researchSessionSeq = 0;
 let researchActionSeq = 0;
 let currentResearchBoardKey = "";
 let activeResearchBoardKey = "";
+let activeResearchSessionId = 0;
+let activeResearchEngineGeneration = -1;
 let pendingIOSResearchReason = "";
 let researchUpdateMap = new Map();
 let researchUpdateTimer = null;
@@ -23,6 +25,8 @@ export function getResearchActionSeq() { return researchActionSeq; }
 export function getLastResearchActionTime() { return lastResearchActionTime; }
 export function getCurrentResearchBoardKey() { return currentResearchBoardKey; }
 export function getActiveResearchBoardKey() { return activeResearchBoardKey; }
+export function getActiveResearchSessionId() { return activeResearchSessionId; }
+export function getActiveResearchEngineGeneration() { return activeResearchEngineGeneration; }
 export function getPendingIOSResearchReason() { return pendingIOSResearchReason; }
 export function setPendingIOSResearchReason(reason) { pendingIOSResearchReason = reason; }
 export function clearPendingIOSResearchReason() { pendingIOSResearchReason = ""; }
@@ -30,7 +34,7 @@ export function clearPendingIOSResearchReason() { pendingIOSResearchReason = "";
 export function startNewResearchSession(boardKey) {
     researchSessionSeq++;
     currentResearchBoardKey = boardKey;
-    activeResearchBoardKey = "";
+    clearActiveResearchSession();
     clearResearchUpdates();
     return researchSessionSeq;
 }
@@ -38,7 +42,7 @@ export function startNewResearchSession(boardKey) {
 export function invalidateResearchPosition(boardKey = "") {
     researchSessionSeq++;
     currentResearchBoardKey = boardKey;
-    activeResearchBoardKey = "";
+    clearActiveResearchSession();
     pendingIOSResearchReason = "";
     clearResearchUpdates();
     return researchSessionSeq;
@@ -48,12 +52,16 @@ export function setCurrentResearchBoardKey(boardKey) {
     currentResearchBoardKey = boardKey;
 }
 
-export function setActiveResearchBoardKey(boardKey) {
+export function setActiveResearchSession(sessionId, boardKey, engineGeneration) {
+    activeResearchSessionId = sessionId;
     activeResearchBoardKey = boardKey;
+    activeResearchEngineGeneration = engineGeneration;
 }
 
-export function clearActiveResearchBoardKey() {
+export function clearActiveResearchSession() {
+    activeResearchSessionId = 0;
     activeResearchBoardKey = "";
+    activeResearchEngineGeneration = -1;
 }
 
 export function isValidResearchSession(sessionId, boardKey) {
@@ -65,7 +73,7 @@ export function isValidResearchSession(sessionId, boardKey) {
 export function stopResearchSession() {
     researchSessionSeq++;
     currentResearchBoardKey = "";
-    activeResearchBoardKey = "";
+    clearActiveResearchSession();
     pendingIOSResearchReason = "";
     clearResearchUpdates();
     if (researchActionTimer) {

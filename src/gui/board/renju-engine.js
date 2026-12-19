@@ -236,6 +236,8 @@ const LOGICAL_CANVAS_SIZE = 540;
     drawBoard() {
         // 1. キャッシュした背景画像を1発で描画（劇的に軽い）
         this.ctx.drawImage(this.bgCanvas, 0, 0, LOGICAL_CANVAS_SIZE, LOGICAL_CANVAS_SIZE);
+        // Taraguchi-10 開局中の着手範囲（石より下）
+        if (this.drawTaraguchiArea) this.drawTaraguchiArea();
 
         // 2. 石を描画
         this.moveHistory.forEach((move, index) => {
@@ -247,6 +249,8 @@ const LOGICAL_CANVAS_SIZE = 540;
         if (this.isResearchMode) {
             this.drawResearchOverlays();
         }
+        // Taraguchi-10 の5手目候補の印
+        if (this.drawTaraguchiMarks) this.drawTaraguchiMarks();
         
         this.updateNotationText();
     }

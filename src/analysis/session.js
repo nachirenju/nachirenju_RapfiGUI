@@ -135,6 +135,7 @@ function sendAnalysisSetupCommands(ctx, item) {
     if (item.hashSize) ctx.sendToEngine(`INFO hash_size ${item.hashSize}`);
     ctx.sendToEngine("INFO RULE 2");
     ctx.sendToEngine(`START ${BOARD_SIZE}`);
+    ctx.sendToEngine("YXBLOCKRESET");
     ctx.sendToEngine("INFO show_detail 3");
 }
 

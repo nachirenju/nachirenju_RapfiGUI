@@ -15,6 +15,16 @@ import { saveAnalysisResult } from './backend-commands.js';
 export function registerIpcEvents(app) {
             if (!window.electronAPI) return;
 
+            const acknowledgeRapfiMove = (data, applied, reason = '') => {
+                if (!data || data.token === undefined) return;
+                window.electronAPI.ackRapfiMove?.({
+                    token: data.token,
+                    applied,
+                    reason,
+                    boardKey: app.getResearchBoardKey()
+                });
+            };
+
             window.electronAPI.onEngineReady(() => {
                 if (typeof originalLog !== 'undefined') {
                     originalLog("AI engine loading complete.");
@@ -45,6 +55,7 @@ export function registerIpcEvents(app) {
                 app.gameActive = true; app.reviewMode = false;
                 app.activeSide = (data.turn === 'player') ? 'player' : 'rapfi';
                 app.isPlayerTurn = (data.turn === 'player');
+                app.clearRealtimeEval();
                 if(data.playerTime) app.timers.player = data.playerTime * 1000;
                 if(data.aiTime) app.timers.rapfi = data.aiTime * 1000;
                 app.statusEl.textContent = app.isPlayerTurn ? "あなたの番です" : "Rapfi思考中...";
@@ -74,12 +85,25 @@ export function registerIpcEvents(app) {
             });
 
             window.electronAPI.onMove((data) => {
-                if (app.takebackPending) return;
+                if (app.takebackPending) {
+                    acknowledgeRapfiMove(data, false, 'takeback-pending');
+                    return;
+                }
+                const isValidCoordinate = Number.isInteger(data?.x)
+                    && Number.isInteger(data?.y)
+                    && Array.isArray(app.board?.[data.y])
+                    && data.x >= 0
+                    && data.x < app.board[data.y].length;
+                if (!isValidCoordinate) {
+                    acknowledgeRapfiMove(data, false, 'invalid-coordinate');
+                    return;
+                }
                 if (app.board[data.y][data.x] !== EMPTY) {
                     // ここはAI思考中のクリック防止用なので、AI vs AIではあまり関係ないが維持
                     if (app.gameActive && !app.isAiVsAi()) { 
                         app.isPlayerTurn = false; app.activeSide = 'rapfi'; app.statusEl.textContent = "Rapfi思考中..."; 
                     }
+                    acknowledgeRapfiMove(data, false, 'occupied-cell');
                     return; 
                 }
                 app.playSound('move');
@@ -99,7 +123,10 @@ export function registerIpcEvents(app) {
                     const playerColorVal = parseInt(document.getElementById('playerColor').value);
                     const isSpectator = (playerColorVal === 0); // 観戦モード判定
 
-                    if (isSpectator) {
+                    if (app.isTaraguchiOpeningActive?.()) {
+                        // Taraguchi-10 開局中は直後に届く taraguchi_state で手番・表示を決める
+                        app.isPlayerTurn = false;
+                    } else if (isSpectator) {
                         // AI vs AI の場合
                         // 直前に打たれた石の色(data.color)が黒なら、次は白(Rapfiタイマー)
                         // 直前に打たれた石の色(data.color)が白なら、次は黒(Playerタイマー)
@@ -123,6 +150,44 @@ export function registerIpcEvents(app) {
                     
                     app.lastTick = performance.now();
                 }
+                acknowledgeRapfiMove(data, true);
+            });
+
+            window.electronAPI.onGameStateSync((data) => {
+                if (!data || !Array.isArray(data.moveHistory)) return;
+
+                app.moveHistory = data.moveHistory.map(move => ({ ...move }));
+                app.fullGameHistory = app.moveHistory.map(move => ({ ...move }));
+                app.resetBoardTo(app.moveHistory);
+                app.lastMove = app.moveHistory.length > 0 ? { ...app.moveHistory[app.moveHistory.length - 1] } : null;
+                app.updateNotationText();
+
+                if (data.aiTime !== undefined) app.timers.rapfi = data.aiTime;
+                if (data.playerTime !== undefined) app.timers.player = data.playerTime;
+                app.updateTimerUI();
+
+                const playerColorVal = parseInt(document.getElementById('playerColor').value);
+                const isSpectator = playerColorVal === 0 || data.isAiVsAi === true;
+                if (app.isTaraguchiOpeningActive?.()) {
+                    app.isPlayerTurn = false;
+                } else if (isSpectator) {
+                    app.isPlayerTurn = false;
+                    if (data.nextColor === 1) {
+                        app.activeSide = 'player';
+                        app.statusEl.textContent = "黒番AI思考中...";
+                    } else {
+                        app.activeSide = 'rapfi';
+                        app.statusEl.textContent = "白番AI思考中...";
+                    }
+                } else {
+                    app.isPlayerTurn = true;
+                    app.activeSide = 'player';
+                    app.statusEl.textContent = "あなたの番です";
+                }
+
+                app.lastTick = performance.now();
+                app.updateTakebackButton();
+                acknowledgeRapfiMove(data, true);
             });
 
             window.electronAPI.onUndoResult((data) => {
@@ -133,6 +198,7 @@ export function registerIpcEvents(app) {
                 }
                 app.moveHistory = data.moveHistory;
                 app.resetBoardTo(app.moveHistory);
+                app.clearRealtimeEval();
                 app.fullGameHistory = [...app.moveHistory];
                 app.lastMove = app.moveHistory.length > 0 ? app.moveHistory[app.moveHistory.length - 1] : null;
                 app.updateNotationText();
@@ -145,6 +211,28 @@ export function registerIpcEvents(app) {
                 app.updateTakebackButton();
             });
 
+            window.electronAPI.onTaraguchiState?.((data) => {
+                app.applyTaraguchiState(data);
+            });
+
+            window.electronAPI.onRealtimeEval((data) => {
+                if (!data || typeof app.getResearchBoardKey !== 'function') return;
+                if (data.boardKey !== app.getResearchBoardKey()) return;
+
+                if (data.mode === 'research') {
+                    if (!app.isResearchMode || app.gameActive || app.analysisModeActive) return;
+                } else if (data.mode === 'game') {
+                    if (!app.gameActive || app.isResearchMode || app.analysisModeActive || app.isPlayerTurn) return;
+                } else {
+                    return;
+                }
+
+                const scoreText = typeof data.scoreText === 'string'
+                    ? data.scoreText
+                    : String(data.score ?? 0);
+                app.updateRealtimeEval(scoreText, data.turnColor);
+            });
+
           window.electronAPI.onAiLog((msgs) => {
                 const logContainer = document.getElementById('aiLogContainer');
                 if (!logContainer) return;
@@ -154,16 +242,6 @@ export function registerIpcEvents(app) {
                 
                 // メッセージを追加
                 messages.forEach(msg => {
-                    //  評価値の抽出とリアルタイム表示
-                    if (msg.includes('Eval') && msg.includes('Depth') && msg.includes('MESSAGE')) {
-                        // MultiPVでRank2以降の候補手のログは無視し、最善手の評価値だけを拾う
-                        if (!msg.match(/\([2-9]\)/) && !msg.match(/\([1-9][0-9]\)/)) {
-                            const evalMatch = msg.match(/Eval\s+([+-]?M?\d+|[+-]?\d+)/i);
-                            if (evalMatch) {
-                                app.updateRealtimeEval(evalMatch[1]);
-                            }
-                        }
-                    }
                     const div = document.createElement('div');
                     div.textContent = msg;
                     if (msg.includes('[AI PV]')) div.style.color = '#4ec9b0';
@@ -189,6 +267,9 @@ export function registerIpcEvents(app) {
                     app.takebackPendingTimer = null;
                 }
                 app.gameActive = false; 
+                app.taraguchiState = null;
+                app.renderTaraguchiPanel?.();
+                app.clearRealtimeEval();
                 app.setGraphVisibility(true);
                 app.reviewMode = true; 
                 app.activeSide = null;

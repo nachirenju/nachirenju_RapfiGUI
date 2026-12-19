@@ -29,3 +29,6 @@ missingwin.json
 
 #agent folder
 .agents/
+
+# Test build for /testRapfi/
+dist-testRapfi/

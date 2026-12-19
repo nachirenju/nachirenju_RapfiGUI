@@ -52,7 +52,8 @@ import { getEngineThreadCount as normalizeEngineThreadCount } from './engine/set
 import { parseEngineDownloadStatus, shouldResetDownloadProgress } from './engine/status.js';
 import { classifyEngineLine, parseInlineEvalScore, parsePvSearchLine } from './engine/output.js';
 import { createTurnTimeCommands } from './engine/time.js';
-import { createYXBoardCommand } from './engine/yxboard.js';
+import { createYXBlockCommand, createYXBoardCommand } from './engine/yxboard.js';
+import { createTaraguchiController } from './game/taraguchi-controller.js';
 import { resetResearchBuffers } from './research/buffers.js';
 import { prepareResearchEngine } from './research/engine-session.js';
 import { logResearchBoardForEngine, sendResearchSearchCommand } from './research/search-command.js';
@@ -101,6 +102,8 @@ let rapfiTimer = null;
 let playerTimer = null;
 let isRapfiThinking = false;
 const IOS_RESEARCH_TIMEOUT_MS = 5000;
+const RAPFI_RECOVERY_INTERVAL_MS = 3000;
+const RAPFI_SEARCH_START_TIMEOUT_MS = 2000;
 let thinkDebugTimer = null;
 let thinkDebugState = null;
 let thinkSequence = 0;
@@ -120,28 +123,18 @@ const engineRuntime = createEngineRuntime({
         processEngineLine(line);
     },
     onStatus: (status) => logEngineStatus(status),
-    onReady: () => sendToRenderer('engine_ready'),
+    onReady: () => {
+        sendToRenderer('engine_ready');
+        if (gamePendingSearchBoardKey) armGameSearchWatchdog(gamePendingSearchBoardKey);
+        if (researchPendingSearchSessionId && researchPendingSearchBoardKey) {
+            armResearchWatchdog({
+                sessionId: researchPendingSearchSessionId,
+                boardKey: researchPendingSearchBoardKey
+            });
+        }
+    },
     onExit: (c) => {
-        console.log(`[Engine exit] ${c}`);
-        if (c === 0) {
-            if (!isGameRunning || isResearchMode || isAnalysisRunning() || isIntentionalKill) {
-                if (DEBUG_MODE) console.log("[AppCore DEBUG] Engine exited with 0. No automatic reload for current mode.");
-                return;
-            }
-            if (DEBUG_MODE) console.log("[AppCore DEBUG] Engine exited with 0. Reloading engine for the next move...");
-            engineRuntime.start();
-            return;
-        }
-        if (isGameRunning && !gameEnded && !isIntentionalKill && !isAnalysisRunning()) {
-            crashRetryCount++;
-            if (crashRetryCount > 3) {
-                broadcastLog('CRITICAL: Engine crashed repeatedly.');
-                terminateGame('Error (Engine Crash)');
-                return;
-            }
-            broadcastLog('WARNING: Engine crashed. Recovering... (' + crashRetryCount + '/3)');
-            setTimeout(() => recoverGameSession(), 1000);
-        }
+        if (DEBUG_MODE) console.warn(`[Rapfi Recovery] engine exited with code ${c}`);
     },
     onError: (err) => {
         broadcastLog('[ERROR] Engine: ' + err);
@@ -168,10 +161,24 @@ let gameSearchSeq = 0;
 let activeGameSearchBoardKey = "";
 let activeGameSearchSeq = 0;
 let activeGameEngineGeneration = -1;
+let gameSearchWatchdogTimer = null;
+let gameRecoveryTimer = null;
+let gameRecoveryAttempts = 0;
+let gameRecoveryBoardKey = null;
+let gamePendingSearchBoardKey = "";
+let rapfiMoveDeliverySeq = 0;
+let pendingRapfiMoveDelivery = null;
+let rapfiMoveAckTimer = null;
 let lastGameActionTime = 0;
 let gameOperationChain = Promise.resolve();
 let takebackInProgress = false;
 let researchOperationChain = Promise.resolve();
+let researchWatchdogTimer = null;
+let researchRecoveryTimer = null;
+let researchRecoveryAttempts = 0;
+let researchRecoveryBoardKey = null;
+let researchPendingSearchSessionId = 0;
+let researchPendingSearchBoardKey = "";
 
 // 詳細設定及び対局状態管理
 let isGameRunning = false;
@@ -191,6 +198,29 @@ let currentMissMateRate = 0;
 let lastEngineSettings = null;
 let isIntentionalKill = false;
 let crashRetryCount = 0;
+
+// 対局探索の目的: 'move'（通常の着手）/ 'offer5'・'choose5'（Taraguchi-10 の5手目提示・選択）
+let gameSearchPurpose = 'move';
+
+// Taraguchi-10 開局の進行制御（ルール本体は game/taraguchi*.js）
+const taraguchi = createTaraguchiController({
+    sendToRenderer,
+    broadcastLog,
+    getGameRunning: () => isGameRunning,
+    getGameEnded: () => gameEnded,
+    getAiVsAi: () => isAiVsAi,
+    getGlobalPlayerColor: () => globalPlayerColor,
+    setGlobalPlayerColor: (value) => { globalPlayerColor = value; },
+    getAiColorGlobal: () => aiColorGlobal,
+    setAiColorGlobal: (value) => { aiColorGlobal = value; },
+    getPlayerTimer: () => playerTimer,
+    getRapfiTimer: () => rapfiTimer,
+    setRapfiThinking: (value) => { isRapfiThinking = value; },
+    playRapfiMove: (x, y) => handleRapfiMove(x, y),
+    startEngineSearch: (color) => startGameEngineSearch(color),
+    resumeNormalTurn: (nextColor) => resumeNormalTurn(nextColor),
+    applyOpeningStone: (x, y, color) => applyOpeningStone(x, y, color)
+});
 
 function getEngineThreadCount(requestedThreads) {
     return normalizeEngineThreadCount(requestedThreads, engineRuntime.getSupportsThreads());
@@ -218,6 +248,10 @@ let activeAnalysisMoveHistory = null;
 let gameLoopInterval = null;
 
 function invalidateGameSearch() {
+    clearGameSearchWatchdog();
+    clearGameRecoveryTimer();
+    clearPendingRapfiMoveDelivery();
+    gamePendingSearchBoardKey = "";
     gameSearchSeq++;
     activeGameSearchBoardKey = "";
     activeGameSearchSeq = 0;
@@ -288,9 +322,7 @@ function startThinkDebug(label, boardMoves, nbest, timeLeft) {
             const afterSearch = thinkDebugState.searchCommandSentAt
                 ? (performance.now() - thinkDebugState.searchCommandSentAt).toFixed(0)
                 : "not-sent";
-            if (DEBUG_MODE) console.warn(`[Think DEBUG #${thinkDebugState.id}] no search output after ${elapsed}ms (after YXNBEST=${afterSearch}ms). commands=${thinkDebugState.commands.join(" | ")}`);
-            broadcastLog(`[DEBUG] No engine PV/bestmove yet. stones=${thinkDebugState.boardMoves}, nbest=${thinkDebugState.nbest}, afterYXNBEST=${afterSearch}ms`);
-            if (DEBUG_MODE) console.warn(`[Research DEBUG] state after no-output: research=${isResearchMode}, busy=${engineRuntime.getIsBusy()}, threads=${engineRuntime.getSupportsThreads()}, ios=${engineRuntime.getIsIOS()}, boardKey=${GameState.getBoardKey()}`);
+            if (DEBUG_MODE) console.warn(`[Think DEBUG #${thinkDebugState.id}] no PV/bestmove yet after ${elapsed}ms (after YXNBEST=${afterSearch}ms). lastActivity="${thinkDebugState.lastLine || ""}" commands=${thinkDebugState.commands.join(" | ")}`);
         }
     }, 2000);
 }
@@ -301,6 +333,285 @@ function finishThinkDebug(reason) {
     }
     clearThinkDebugTimer();
     thinkDebugState = null;
+}
+
+function collectRapfiRecoveryCauses(mode, expected = {}) {
+    const causes = [];
+    const currentBoardKey = GameState.getBoardKey();
+    const currentGeneration = engineRuntime.getGeneration();
+
+    if (!engineRuntime.getHasProcess()) causes.push('engine-process-missing');
+    if (!engineRuntime.getIsReady()) causes.push('engine-not-ready');
+    if (engineRuntime.getIsStarting()) causes.push('engine-still-starting');
+    if (!engineRuntime.getIsBusy()) causes.push('engine-not-busy');
+    if (expected.boardKey !== undefined && expected.boardKey !== currentBoardKey) causes.push('board-key-mismatch');
+    if (expected.engineGeneration !== undefined && expected.engineGeneration !== currentGeneration) causes.push('engine-generation-mismatch');
+
+    if (mode === 'game') {
+        if (!isGameRunning || gameEnded) causes.push('game-not-running');
+        if (!isRapfiThinking) causes.push('rapfi-not-marked-thinking');
+        if (gamePendingSearchBoardKey === currentBoardKey && !isActiveGameSearchOutput()) causes.push('current-board-search-not-started');
+        if (expected.searchSeq !== undefined && expected.searchSeq !== gameSearchSeq) causes.push('game-search-sequence-mismatch');
+        if (activeGameSearchBoardKey !== currentBoardKey) causes.push('active-game-board-mismatch');
+    } else if (mode === 'research') {
+        if (!isResearchMode) causes.push('research-mode-disabled');
+        const sessionId = ResearchSessionState.getActiveResearchSessionId();
+        if (researchPendingSearchBoardKey === currentBoardKey && sessionId !== researchPendingSearchSessionId) causes.push('current-board-search-not-started');
+        if (expected.sessionId !== undefined && expected.sessionId !== sessionId) causes.push('research-session-mismatch');
+        if (ResearchSessionState.getActiveResearchBoardKey() !== currentBoardKey) causes.push('active-research-board-mismatch');
+    }
+
+    if (causes.length === 0) causes.push('no-state-mismatch-detected');
+    return causes;
+}
+
+function logRapfiRecoveryCause(mode, reason, expected = {}) {
+    if (!DEBUG_MODE) return;
+    const causes = collectRapfiRecoveryCauses(mode, expected);
+    console.warn(`[Rapfi Recovery][${mode}] reason=${reason}; causes=${causes.join(', ')}`, {
+        expected,
+        boardKey: GameState.getBoardKey(),
+        engineGeneration: engineRuntime.getGeneration(),
+        ready: engineRuntime.getIsReady(),
+        starting: engineRuntime.getIsStarting(),
+        busy: engineRuntime.getIsBusy(),
+        hasProcess: engineRuntime.getHasProcess(),
+        gameSearchSeq,
+        activeGameSearchSeq,
+        activeGameSearchBoardKey,
+        activeGameEngineGeneration,
+        gamePendingSearchBoardKey,
+        researchSessionId: ResearchSessionState.getActiveResearchSessionId(),
+        researchBoardKey: ResearchSessionState.getActiveResearchBoardKey(),
+        researchEngineGeneration: ResearchSessionState.getActiveResearchEngineGeneration(),
+        researchPendingSearchSessionId,
+        researchPendingSearchBoardKey,
+        lastEngineLine: thinkDebugState?.lastLine || null
+    });
+}
+
+function clearGameSearchWatchdog() {
+    if (gameSearchWatchdogTimer) {
+        clearTimeout(gameSearchWatchdogTimer);
+        gameSearchWatchdogTimer = null;
+    }
+}
+
+function clearGameRecoveryTimer() {
+    if (gameRecoveryTimer) {
+        clearTimeout(gameRecoveryTimer);
+        gameRecoveryTimer = null;
+    }
+}
+
+function resetGameRecoveryState(boardKey = null) {
+    clearGameSearchWatchdog();
+    clearGameRecoveryTimer();
+    clearPendingRapfiMoveDelivery();
+    gameRecoveryAttempts = 0;
+    gameRecoveryBoardKey = boardKey;
+    gamePendingSearchBoardKey = "";
+}
+
+function armGameSearchWatchdog(boardKey = GameState.getBoardKey()) {
+    clearGameSearchWatchdog();
+    clearGameRecoveryTimer();
+    if (!isGameRunning || gameEnded || !isRapfiThinking) return;
+    gamePendingSearchBoardKey = boardKey;
+    gameSearchWatchdogTimer = setTimeout(() => {
+        gameSearchWatchdogTimer = null;
+        if (!isGameRunning || gameEnded || !isRapfiThinking || GameState.getBoardKey() !== boardKey || gamePendingSearchBoardKey !== boardKey) return;
+        if (isActiveGameSearchOutput()) {
+            markGameSearchStarted();
+            return;
+        }
+        if (engineRuntime.getIsStarting()) {
+            armGameSearchWatchdog(boardKey);
+            return;
+        }
+        scheduleGameRecovery('search-not-started-after-board-update', 0, { boardKey });
+    }, RAPFI_SEARCH_START_TIMEOUT_MS);
+}
+
+function markGameSearchStarted() {
+    clearGameSearchWatchdog();
+    clearGameRecoveryTimer();
+    gameRecoveryAttempts = 0;
+    gameRecoveryBoardKey = GameState.getBoardKey();
+    gamePendingSearchBoardKey = "";
+}
+
+function scheduleGameRecovery(reason, delayMs = RAPFI_RECOVERY_INTERVAL_MS, expected = {}) {
+    if (!isGameRunning || gameEnded || isResearchMode || isAnalysisRunning() || gameRecoveryTimer) return;
+
+    const boardKey = GameState.getBoardKey();
+    if (gamePendingSearchBoardKey !== boardKey || isActiveGameSearchOutput()) return;
+    if (gameRecoveryBoardKey !== boardKey) {
+        gameRecoveryBoardKey = boardKey;
+        gameRecoveryAttempts = 0;
+    }
+    clearGameSearchWatchdog();
+    logRapfiRecoveryCause('game', reason, { boardKey, ...expected });
+
+    gameRecoveryTimer = setTimeout(async () => {
+        gameRecoveryTimer = null;
+        if (!isGameRunning || gameEnded || GameState.getBoardKey() !== boardKey || gamePendingSearchBoardKey !== boardKey || isActiveGameSearchOutput()) return;
+        if (engineRuntime.getIsStarting()) {
+            armGameSearchWatchdog(boardKey);
+            return;
+        }
+        gameRecoveryAttempts += 1;
+        await recoverGameSession(reason, boardKey);
+    }, Math.max(0, delayMs));
+}
+
+function clearRapfiMoveAckWatchdog() {
+    if (rapfiMoveAckTimer) {
+        clearTimeout(rapfiMoveAckTimer);
+        rapfiMoveAckTimer = null;
+    }
+}
+
+function clearPendingRapfiMoveDelivery() {
+    clearRapfiMoveAckWatchdog();
+    pendingRapfiMoveDelivery = null;
+}
+
+function armRapfiMoveAckWatchdog() {
+    clearRapfiMoveAckWatchdog();
+    if (!pendingRapfiMoveDelivery) return;
+    const token = pendingRapfiMoveDelivery.token;
+    rapfiMoveAckTimer = setTimeout(() => {
+        rapfiMoveAckTimer = null;
+        if (!pendingRapfiMoveDelivery || pendingRapfiMoveDelivery.token !== token) return;
+        resendGameStateToRenderer('renderer-move-ack-timeout');
+    }, RAPFI_RECOVERY_INTERVAL_MS);
+}
+
+function resendGameStateToRenderer(reason) {
+    if (!pendingRapfiMoveDelivery || !isGameRunning || gameEnded) {
+        clearPendingRapfiMoveDelivery();
+        return;
+    }
+
+    logRapfiRecoveryCause('game', reason, {
+        boardKey: pendingRapfiMoveDelivery.boardKey,
+        moveToken: pendingRapfiMoveDelivery.token
+    });
+    const token = pendingRapfiMoveDelivery.token;
+    sendToRenderer('game_state_sync', {
+        token,
+        reason,
+        moveHistory: GameState.getMoveHistory(),
+        boardKey: GameState.getBoardKey(),
+        nextColor: GameState.getNextColor(),
+        isAiVsAi,
+        aiTime: rapfiTimer ? rapfiTimer.getCurrentRemaining() : 0,
+        playerTime: playerTimer ? playerTimer.getCurrentRemaining() : 0
+    });
+    if (pendingRapfiMoveDelivery?.token === token) armRapfiMoveAckWatchdog();
+}
+
+function deliverRapfiMoveToRenderer(data) {
+    clearPendingRapfiMoveDelivery();
+    const token = ++rapfiMoveDeliverySeq;
+    pendingRapfiMoveDelivery = {
+        token,
+        boardKey: GameState.getBoardKey()
+    };
+    sendToRenderer('move', { ...data, token });
+    if (pendingRapfiMoveDelivery?.token === token) armRapfiMoveAckWatchdog();
+}
+
+function clearResearchWatchdog() {
+    if (researchWatchdogTimer) {
+        clearTimeout(researchWatchdogTimer);
+        researchWatchdogTimer = null;
+    }
+}
+
+function clearResearchRecoveryTimer() {
+    if (researchRecoveryTimer) {
+        clearTimeout(researchRecoveryTimer);
+        researchRecoveryTimer = null;
+    }
+}
+
+function resetResearchRecoveryState(boardKey = null) {
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
+    researchRecoveryAttempts = 0;
+    researchRecoveryBoardKey = boardKey;
+    researchPendingSearchSessionId = 0;
+    researchPendingSearchBoardKey = "";
+}
+
+function markResearchSearchStarted() {
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
+    researchRecoveryAttempts = 0;
+    researchRecoveryBoardKey = GameState.getBoardKey();
+    researchPendingSearchSessionId = 0;
+    researchPendingSearchBoardKey = "";
+}
+
+function armResearchWatchdog({ sessionId, boardKey }) {
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
+    researchPendingSearchSessionId = sessionId;
+    researchPendingSearchBoardKey = boardKey;
+    researchWatchdogTimer = setTimeout(() => {
+        researchWatchdogTimer = null;
+        if (!isCurrentResearchRequest(sessionId, boardKey)) return;
+        if (ResearchSessionState.getActiveResearchSessionId() === sessionId
+            && ResearchSessionState.getActiveResearchBoardKey() === boardKey) {
+            markResearchSearchStarted();
+            return;
+        }
+        if (engineRuntime.getIsStarting()) {
+            armResearchWatchdog({ sessionId, boardKey });
+            return;
+        }
+        scheduleResearchRecovery('search-not-started-after-board-update', 0);
+    }, RAPFI_SEARCH_START_TIMEOUT_MS);
+}
+
+function scheduleResearchRecovery(reason, delayMs = RAPFI_RECOVERY_INTERVAL_MS) {
+    if (!isResearchMode || researchRecoveryTimer) return;
+
+    const boardKey = GameState.getBoardKey();
+    const sessionId = researchPendingSearchSessionId;
+    if (!sessionId || researchPendingSearchBoardKey !== boardKey
+        || ResearchSessionState.getActiveResearchSessionId() === sessionId) return;
+    if (researchRecoveryBoardKey !== boardKey) {
+        researchRecoveryBoardKey = boardKey;
+        researchRecoveryAttempts = 0;
+    }
+    clearResearchWatchdog();
+    logRapfiRecoveryCause('research', reason, {
+        boardKey,
+        sessionId: ResearchSessionState.getActiveResearchSessionId(),
+        engineGeneration: ResearchSessionState.getActiveResearchEngineGeneration()
+    });
+
+    researchRecoveryTimer = setTimeout(async () => {
+        researchRecoveryTimer = null;
+        if (!isResearchMode || GameState.getBoardKey() !== boardKey
+            || researchPendingSearchSessionId !== sessionId
+            || ResearchSessionState.getActiveResearchSessionId() === sessionId) return;
+        if (engineRuntime.getIsStarting()) {
+            armResearchWatchdog({ sessionId, boardKey });
+            return;
+        }
+
+        finishThinkDebug(`research-recovery:${reason}`);
+        ResearchSessionState.invalidateResearchPosition(boardKey);
+        researchRecoveryAttempts += 1;
+        engineRuntime.discard(`research-recovery:${reason}:${researchRecoveryAttempts}`);
+        await delay(100);
+        if (!isResearchMode || GameState.getBoardKey() !== boardKey) return;
+        startResearchSession(`recovery:${reason}`);
+    }, Math.max(0, delayMs));
 }
 
 function broadcastEngineLine(line, lineInfo) {
@@ -330,26 +641,53 @@ function handleEngineMoveCommand(moveMatch, wasEngineBusy) {
     if (hasPendingAnalysisResult(analysisState)) {
         clearAnalysisTimeout();
         resolveAnalysisFromMove(analysisState, mx, my);
-    } else if (
-        !isAnalysisRunning() &&
-        isRapfiThinking &&
-        engineRuntime.getIsReady() &&
-        wasEngineBusy && !isResearchMode && !isAnalysisRunning() &&
-        isActiveGameSearchOutput()
-    ) {
+        return;
+    }
+
+    const acceptedGameMove = !isAnalysisRunning()
+        && isRapfiThinking
+        && engineRuntime.getIsReady()
+        && wasEngineBusy
+        && !isResearchMode
+        && isActiveGameSearchOutput();
+    if (acceptedGameMove) {
+        if (gameSearchPurpose !== 'move') {
+            const purpose = gameSearchPurpose;
+            const candidates = SearchState.getCurrentCandidates().filter(Boolean).map(c => ({ ...c }));
+            gameSearchPurpose = 'move';
+            finishThinkDebug(`taraguchi-${purpose}`);
+            invalidateGameSearch();
+            isRapfiThinking = false;
+            taraguchi.onSearchComplete(purpose, candidates);
+            return;
+        }
+        let tx = mx;
+        let ty = my;
         if (isHumanStyle) {
             const sel = selectHumanLikeMove(SearchState.getCurrentCandidates(), mx, my);
-            const tx = sel ? sel.x : mx;
-            const ty = sel ? sel.y : my;
-            if (sel) SearchState.setCurrentLastEval((aiColorGlobal === 2) ? -sel.score : sel.score);
-            handleRapfiMove(tx, ty);
+            if (sel) {
+                tx = sel.x;
+                ty = sel.y;
+                SearchState.setCurrentLastEval((aiColorGlobal === 2) ? -sel.score : sel.score);
+            }
         } else {
             const sel = selectLowStrengthMove(mx, my);
             if (sel && sel.score !== undefined) {
                 SearchState.setCurrentLastEval((aiColorGlobal === 2) ? -sel.score : sel.score);
             }
-            handleRapfiMove(sel.x, sel.y);
+            tx = sel.x;
+            ty = sel.y;
         }
+        const constrained = taraguchi.constrainAiMove(tx, ty, SearchState.getCurrentCandidates());
+        handleRapfiMove(constrained.x, constrained.y);
+    } else if (isGameRunning && !gameEnded && isRapfiThinking && !isResearchMode && !isAnalysisRunning()) {
+        scheduleGameRecovery('move-command-rejected', 0, {
+            boardKey: activeGameSearchBoardKey,
+            searchSeq: activeGameSearchSeq,
+            engineGeneration: activeGameEngineGeneration,
+            move: `${mx},${my}`,
+            wasEngineBusy
+        });
     }
 }
 
@@ -373,9 +711,13 @@ function isActiveGameSearchOutput() {
 
 function isActiveResearchSearchOutput() {
     const boardKey = ResearchSessionState.getActiveResearchBoardKey();
+    const sessionId = ResearchSessionState.getActiveResearchSessionId();
+    const engineGeneration = ResearchSessionState.getActiveResearchEngineGeneration();
     return isResearchMode
-        && !!boardKey
-        && ResearchSessionState.isValidResearchSession(undefined, boardKey);
+        && sessionId > 0
+        && engineGeneration === engineRuntime.getGeneration()
+        && ResearchSessionState.isValidResearchSession(sessionId, boardKey)
+        && GameState.getBoardKey() === boardKey;
 }
 
 function schedulePendingIOSResearch() {
@@ -408,6 +750,12 @@ function processEngineLine(line) {
         isWarning,
         isFatalLikeError
     } = lineInfo;
+    const completedActiveResearchSearch = isResearchMode
+        && wasEngineBusy
+        && (isBestMove || isMoveCommand)
+        && isActiveResearchSearchOutput();
+    const activeGameActivity = wasEngineBusy && isActiveGameSearchOutput();
+    const activeResearchActivity = wasEngineBusy && isActiveResearchSearchOutput();
 
 
     // デバッグ用：WASMから受け取った生データ
@@ -427,6 +775,11 @@ function processEngineLine(line) {
         if (DEBUG_MODE) console.log(`[Research DEBUG] ignored stale engine output: "${line}"`);
         return;
     }
+
+    // PVだけでなく、設定・重み読込・深さ情報なども現行探索の生存通知として扱う。
+    if (activeGameActivity || activeResearchActivity) markThinkEngineOutput('activity', line);
+    if (activeGameActivity) markGameSearchStarted();
+    if (activeResearchActivity) markResearchSearchStarted();
 
     if (isBestMove || isMoveCommand) {
         
@@ -450,10 +803,21 @@ function processEngineLine(line) {
         if (pvData) {
             const researchBoardKey = isResearchMode ? ResearchSessionState.getActiveResearchBoardKey() : "";
             const acceptedResearchOutput = isActiveResearchSearchOutput();
+            const acceptedGameOutput = isActiveGameSearchOutput();
             if (pvData.moveCoords) {
                 markThinkEngineOutput("pv", line);
-                if (isAnalysisRunning() || isActiveGameSearchOutput() || acceptedResearchOutput) {
+                if (isAnalysisRunning() || acceptedGameOutput || acceptedResearchOutput) {
                     SearchState.applySearchStateFromPv(pvData);
+                }
+                if (acceptedGameOutput) markGameSearchStarted();
+                if (pvData.rank === 1 && (acceptedGameOutput || acceptedResearchOutput)) {
+                    sendToRenderer('realtime_eval', {
+                        score: pvData.score,
+                        scoreText: pvData.scoreText,
+                        turnColor: parseNextColor,
+                        boardKey: acceptedResearchOutput ? researchBoardKey : activeGameSearchBoardKey,
+                        mode: acceptedResearchOutput ? 'research' : 'game'
+                    });
                 }
             } else if (hasPv && !line.startsWith('INFO')) {
                 if (DEBUG_MODE) console.log(`[Think DEBUG] non-PV engine status ignored for PV tracking: "${line}"`);
@@ -462,6 +826,7 @@ function processEngineLine(line) {
                 const boardKey = researchBoardKey;
                 const accepted = pvData.moveCoords && acceptedResearchOutput;
                 if (accepted) {
+                    markResearchSearchStarted();
                     const turnColor = GameState.getNextColor();
                     const blackScore = (turnColor === 2) ? -pvData.score : pvData.score;
                     ResearchSessionState.updateResearchPV(pvData.rank, {
@@ -487,6 +852,11 @@ function processEngineLine(line) {
     }
 
     handleEngineMoveCommand(lineInfo.moveMatch, wasEngineBusy);
+    if (completedActiveResearchSearch) {
+        clearResearchWatchdog();
+        clearResearchRecoveryTimer();
+        finishThinkDebug('research-search-complete');
+    }
 }
 
 
@@ -495,11 +865,17 @@ function processEngineLine(line) {
 function handleRapfiMove(x, y) {
     if (!isGameRunning) return;
 
-    finishThinkDebug("move-applied");
-    invalidateGameSearch();
-    isRapfiThinking = false;
     const rapfiColor = GameState.getNextColor();
     const activeTimer = (isAiVsAi && rapfiColor === 1) ? playerTimer : rapfiTimer;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || !isInsideBoard(x, y) || GameState.getServerBoard()[y][x] !== 0) {
+        scheduleGameRecovery('invalid-or-occupied-engine-move', 0, {
+            boardKey: activeGameSearchBoardKey,
+            searchSeq: activeGameSearchSeq,
+            engineGeneration: activeGameEngineGeneration,
+            move: `${x},${y}`
+        });
+        return;
+    }
 
     if (activeTimer) {
         const hasTimeLeft = activeTimer.stop();
@@ -510,9 +886,18 @@ function handleRapfiMove(x, y) {
     }
 
     if (!GameState.applyMoveTransaction(x, y, rapfiColor)) {
-        console.error(`\x1b[31m[FATAL] Transaction aborted: Cell ${x},${y} [${toNotation(x, y)}] is invalid or already occupied.\x1b[0m`);
+        if (activeTimer && isGameRunning && !gameEnded) activeTimer.start();
+        scheduleGameRecovery('move-transaction-rejected', 0, {
+            boardKey: activeGameSearchBoardKey,
+            searchSeq: activeGameSearchSeq,
+            engineGeneration: activeGameEngineGeneration,
+            move: `${x},${y}`
+        });
         return;
     }
+    finishThinkDebug("move-applied");
+    invalidateGameSearch();
+    isRapfiThinking = false;
     GameState.pushEvalHistory({ move: GameState.getMoveHistory().length, score: SearchState.getCurrentLastEval() || 0 });
 
     const currentAiTime = rapfiTimer ? rapfiTimer.getCurrentRemaining() : 0;
@@ -521,7 +906,7 @@ function handleRapfiMove(x, y) {
 
     if (DEBUG_MODE) console.log(`\x1b[32m[MOVE]\x1b[0m ${toNotation(x, y)} (${rapfiColor === 1 ? '黒' : '白'}) \x1b[33m[Time: ${timeStr}s]\x1b[0m`);
 
-    sendToRenderer('move', {
+    deliverRapfiMoveToRenderer({
         x, y, color: rapfiColor, isAI: true, aiTime: currentAiTime, playerTime: currentPlayerTime
     });
 
@@ -530,6 +915,8 @@ function handleRapfiMove(x, y) {
         terminateGame(isAiVsAi ? (rapfiColor === 1 ? '黒番AI' : '白番AI') : 'Rapfi');
     } else if (currentMaxMoves > 0 && GameState.getMoveHistory().length >= currentMaxMoves) {
         terminateGame('Draw');
+    } else if (taraguchi.isOpeningActive()) {
+        taraguchi.afterMove();
     } else {
         if (isAiVsAi) {
             const nextColor = GameState.getNextColor();
@@ -542,6 +929,7 @@ function handleRapfiMove(x, y) {
                 if (rapfiTimer) rapfiTimer.start();
             }
             isRapfiThinking = true;
+            armGameSearchWatchdog(GameState.getBoardKey());
             syncAndThink(nextColor);
         } else if (playerTimer) {
             playerTimer.start();
@@ -550,22 +938,38 @@ function handleRapfiMove(x, y) {
 }
 
 // バグで落ちた時に復帰させる関数
-async function recoverGameSession() {
-    if (!isGameRunning || gameEnded) return;
-    engineRuntime.start();
-    await delay(1000);
-    console.log("[RECOVERY] 設定と盤面を復元中...");
+async function recoverGameSession(reason = 'unknown', expectedBoardKey = GameState.getBoardKey()) {
+    if (!isGameRunning || gameEnded || isResearchMode || isAnalysisRunning()) return false;
+    if (GameState.getBoardKey() !== expectedBoardKey) return false;
+
+    clearGameSearchWatchdog();
+    finishThinkDebug(`game-recovery:${reason}`);
+    invalidateGameSearch();
+    gamePendingSearchBoardKey = expectedBoardKey;
+    armGameSearchWatchdog(expectedBoardKey);
+    engineRuntime.discard(`game-recovery:${reason}:${gameRecoveryAttempts}`);
+    await delay(100);
+    if (!isGameRunning || gameEnded || GameState.getBoardKey() !== expectedBoardKey) return false;
+
+    const ready = await engineRuntime.ensureReady();
+    if (!ready || !isGameRunning || gameEnded || GameState.getBoardKey() !== expectedBoardKey) {
+        logRapfiRecoveryCause('game', `${reason}:engine-ready-failed`, { boardKey: expectedBoardKey });
+        return false;
+    }
+
     sendEngineConfig();
     sendToEngine(`START ${BOARD_SIZE}`);
-    sendToEngine(createYXBoardCommand(GameState.getMoveHistory()));
-    if (isRapfiThinking) {
-        console.log("[RECOVERY] 思考を再開させます");
-        broadcastLog("INFO: Resuming AI thinking...");
-        syncAndThink(aiColorGlobal);
-    } else {
-        console.log("[RECOVERY] 待機状態へ復帰しました");
-        broadcastLog("INFO: Engine restored. Waiting for your move.");
+    await delay(50);
+    if (!isGameRunning || gameEnded || GameState.getBoardKey() !== expectedBoardKey) return false;
+
+    if (!isRapfiThinking) {
+        if (DEBUG_MODE) console.log(`[Rapfi Recovery][game] restored idle engine after ${reason}`);
+        resetGameRecoveryState(expectedBoardKey);
+        return true;
     }
+
+    if (DEBUG_MODE) console.log(`[Rapfi Recovery][game] restarting search after ${reason}`);
+    return await syncAndThink(aiColorGlobal);
 }
 
 function sendEngineConfig() {
@@ -574,12 +978,22 @@ function sendEngineConfig() {
 }
 
 async function initializeGameSession() {
+    // 前の探索が残ったまま設定を送ると、エンジンがコマンドを読み違えて次の探索が始まらないことがある
+    if (engineRuntime.getIsBusy()) {
+        const idle = await engineRuntime.ensureIdle();
+        if (!idle) {
+            engineRuntime.discard('game-start:stop-timeout');
+            await delay(100);
+            await engineRuntime.ensureReady();
+        }
+    }
     sendEngineConfig();
     sendToEngine(`START ${BOARD_SIZE}`);
     
     isInitializingEngine = true;
     if (DEBUG_MODE) console.log("[AppCore DEBUG] Triggering dummy search for engine initialization...");
     engineRuntime.setBusy(true);
+    sendToEngine('YXBLOCKRESET');
     sendToEngine(`INFO TIME_LEFT 1`);
     sendToEngine(`INFO TIMEOUT_TURN 1`);
     sendToEngine('YXBOARD\nDONE');
@@ -602,22 +1016,61 @@ async function initializeResearchSession(isCurrent = () => true) {
         hashSize: getResearchHashSize(es.hashSize)
     }).forEach(cmd => sendToEngine(cmd));
     sendToEngine(`START ${BOARD_SIZE}`);
+    sendToEngine('YXBLOCKRESET');
     await delay(300);
     return isCurrent();
 }
 
-async function syncAndThink(aiColor) {
-    if (!engineRuntime.getIsReady()) {
-        if (DEBUG_MODE) console.log('[AppCore DEBUG] syncAndThink skipped because engineRuntime.getIsReady() is false');
+// 対局用のエンジン探索を開始する（Taraguchi-10 開局中は探索オプションが自動で付く）
+function startGameEngineSearch(color) {
+    isRapfiThinking = true;
+    armGameSearchWatchdog(GameState.getBoardKey());
+    void syncAndThink(color);
+}
+
+// Taraguchi-10 開局終了後、通常の手番進行に戻す
+function resumeNormalTurn(nextColor) {
+    if (!isGameRunning || gameEnded) return;
+    const aiToMove = isAiVsAi || nextColor === aiColorGlobal;
+    const useRapfiTimer = isAiVsAi ? nextColor === 2 : aiToMove;
+    const activeTimer = useRapfiTimer ? rapfiTimer : playerTimer;
+    const idleTimer = useRapfiTimer ? playerTimer : rapfiTimer;
+    if (idleTimer && idleTimer.isRunning) idleTimer.stop();
+    if (activeTimer && !activeTimer.isRunning) activeTimer.start();
+
+    if (!aiToMove) {
+        isRapfiThinking = false;
         return;
     }
-    if (!rapfiTimer) return;
+    if (isAiVsAi) aiColorGlobal = nextColor;
+    startGameEngineSearch(aiColorGlobal);
+}
+
+// Taraguchi-10 の5手目（提示から選ばれた手）を盤上に置く
+function applyOpeningStone(x, y, color) {
+    if (!GameState.applyMoveTransaction(x, y, color)) return false;
+    GameState.pushEvalHistory({ move: GameState.getMoveHistory().length, score: 0 });
+    return true;
+}
+
+async function syncAndThink(aiColor, options) {
+    if (!engineRuntime.getIsReady()) {
+        return false;
+    }
+    if (!rapfiTimer) {
+        logRapfiRecoveryCause('game', 'search-start-missing-rapfi-timer');
+        return false;
+    }
     const activeTimer = (isAiVsAi && aiColorGlobal === 1) ? playerTimer : rapfiTimer;
-    if (!activeTimer) return;
+    if (!activeTimer) {
+        logRapfiRecoveryCause('game', 'search-start-missing-active-timer');
+        return false;
+    }
 
     const searchSeq = ++gameSearchSeq;
     const searchMoves = GameState.getMoveHistory().map(move => ({ ...move }));
     const searchBoardKey = createMoveHistoryKey(searchMoves);
+    if (gameRecoveryBoardKey !== searchBoardKey) resetGameRecoveryState(searchBoardKey);
     let engineGeneration = engineRuntime.getGeneration();
     activeGameSearchBoardKey = "";
     activeGameSearchSeq = 0;
@@ -631,19 +1084,21 @@ async function syncAndThink(aiColor) {
         && searchBoardKey === GameState.getBoardKey();
 
     const idleSuccess = await engineRuntime.ensureIdle();
-    if (!isCurrentSearch()) return;
+    if (!isCurrentSearch()) return false;
 
     if (!idleSuccess || engineRuntime.getGeneration() !== engineGeneration) {
         const resetReason = idleSuccess ? 'generation-changed' : 'stop-timeout';
         engineRuntime.discard(`game-search:${searchSeq}:${resetReason}`);
         await delay(100);
-        if (!isCurrentSearch()) return;
+        if (!isCurrentSearch()) return false;
 
         const ready = await engineRuntime.ensureReady();
-        if (!ready || !isCurrentSearch()) return;
+        if (!ready || !isCurrentSearch()) {
+            return false;
+        }
 
         await initializeGameSession();
-        if (!isCurrentSearch()) return;
+        if (!isCurrentSearch()) return false;
         engineGeneration = engineRuntime.getGeneration();
     }
 
@@ -657,14 +1112,22 @@ async function syncAndThink(aiColor) {
     const configuredPercent = Number(gameThinkTimeConfig.turnTimePercent);
     const marginMs = Math.max(0, Number.isFinite(configuredMarginMs) ? configuredMarginMs : 500);
     const percent = Math.min(100, Math.max(1, Number.isFinite(configuredPercent) ? configuredPercent : 20));
-    const timeoutTurn = gameThinkTimeConfig.timeRule === 'perMove'
-        ? Math.max(1, Math.floor(activeTimer.initialMs - marginMs))
-        : Math.max(1, Math.floor((timeLeft * percent / 100) - marginMs));
+    // Taraguchi-10 開局中は着手範囲・5手目提示などの探索条件が付く
+    const searchOptions = options ?? taraguchi.getSearchOptions();
+    const searchNBest = searchOptions?.nbest ?? currentNBest;
+    gameSearchPurpose = searchOptions?.purpose || 'move';
 
-    startThinkDebug("game", searchMoves.length, currentNBest, timeLeft);
-    
+    // 一手N秒でも、同じ手番の中で時計が進んでいれば（交換判断・5手目の2段階探索など）残り時間を基準にする
+    const timeShare = Math.min(1, Math.max(0.1, Number(searchOptions?.timeShare) || 1));
+    const baseTurnMs = gameThinkTimeConfig.timeRule === 'perMove'
+        ? Math.min(activeTimer.initialMs, timeLeft) - marginMs
+        : (timeLeft * percent / 100) - marginMs;
+    const timeoutTurn = Math.max(1, Math.floor(baseTurnMs * timeShare));
+
+    startThinkDebug("game", searchMoves.length, searchNBest, timeLeft);
+
     // Config and START are now sent only once per game initialization
-    
+
     createTurnTimeCommands({
         timeLeft: gameThinkTimeConfig.timeRule === 'perMove' ? 0 : timeLeft,
         timeoutTurn,
@@ -672,8 +1135,47 @@ async function syncAndThink(aiColor) {
     }).forEach(cmd => sendToEngine(cmd));
 
     sendToEngine(createYXBoardCommand(searchMoves));
+    sendToEngine('YXBLOCKRESET');
+    if (searchOptions?.blocks?.length) {
+        sendToEngine(createYXBlockCommand(searchOptions.blocks));
+    }
     engineRuntime.setBusy(true);
-    sendToEngine(`YXNBEST ${currentNBest}`);
+    sendToEngine(`YXNBEST ${searchNBest}`);
+    markGameSearchStarted();
+    if (gameSearchPurpose !== 'move') {
+        // 複数候補の探索は指定時間を超えやすいので、時間切れ前に打ち切る
+        const stopAfterMs = Math.max(50, Math.min(timeoutTurn + OPENING_SEARCH_OVERRUN_MS, timeLeft - marginMs - OPENING_SEARCH_RESULT_GRACE_MS));
+        armOpeningSearchStop(searchSeq, stopAfterMs);
+    }
+    return true;
+}
+
+let openingSearchStopTimer = null;
+// 複数候補の探索は指定時間を1秒前後超えることがあるので、打ち切りと結果待ちに余裕を持たせる
+const OPENING_SEARCH_OVERRUN_MS = 1000;
+const OPENING_SEARCH_RESULT_GRACE_MS = 1500;
+
+function armOpeningSearchStop(searchSeq, delayMs) {
+    if (openingSearchStopTimer) clearTimeout(openingSearchStopTimer);
+    openingSearchStopTimer = setTimeout(() => {
+        openingSearchStopTimer = null;
+        if (gameSearchSeq !== searchSeq || !isRapfiThinking || !isActiveGameSearchOutput()) return;
+        broadcastLog('[Taraguchi-10] 探索時間の上限に達したため打ち切ります');
+        sendToEngine('YXSTOP');
+        // それでも結果が返らなければ、ここまでに出た候補で先へ進める（時間切れ負けを防ぐ）
+        openingSearchStopTimer = setTimeout(() => {
+            openingSearchStopTimer = null;
+            if (gameSearchSeq !== searchSeq || !isRapfiThinking || gameSearchPurpose === 'move') return;
+            const purpose = gameSearchPurpose;
+            const candidates = SearchState.getCurrentCandidates().filter(Boolean).map(c => ({ ...c }));
+            broadcastLog(`[Taraguchi-10] 探索結果が返らないため、得られた候補${candidates.length}手で進めます`);
+            gameSearchPurpose = 'move';
+            finishThinkDebug(`taraguchi-${purpose}-forced`);
+            invalidateGameSearch();
+            isRapfiThinking = false;
+            taraguchi.onSearchComplete(purpose, candidates);
+        }, OPENING_SEARCH_RESULT_GRACE_MS);
+    }, delayMs);
 }
 
 // 研究モード開始用関数
@@ -690,7 +1192,13 @@ function startResearchSession(reason = "manual") {
 
     const moves = GameState.getMoveHistory().map(move => ({ ...move }));
     const boardKey = createMoveHistoryKey(moves);
+    if (!String(reason).startsWith('recovery:')) {
+        resetResearchRecoveryState(boardKey);
+    } else {
+        clearResearchWatchdog();
+    }
     const sessionId = ResearchSessionState.startNewResearchSession(boardKey);
+    armResearchWatchdog({ sessionId, boardKey });
     const request = { sessionId, boardKey, moves, reason, nbest: currentNBest || 5 };
 
     researchOperationChain = researchOperationChain
@@ -738,12 +1246,15 @@ async function runResearchSession({ sessionId, boardKey, moves, reason, nbest })
         reason,
         isCurrent
     });
-    if (!prepared) return false;
+    if (!prepared) {
+        return false;
+    }
     if (!isCurrent()) {
         if (DEBUG_MODE) console.log(`[Research DEBUG #${sessionId}] stale prepared session skipped`);
         return false;
     }
-    ResearchSessionState.setActiveResearchBoardKey(boardKey);
+    const engineGeneration = engineRuntime.getGeneration();
+    ResearchSessionState.setActiveResearchSession(sessionId, boardKey, engineGeneration);
 
     const researchTimeout = getResearchTimeout({
         supportsThreads: engineRuntime.getSupportsThreads(),
@@ -766,6 +1277,7 @@ async function runResearchSession({ sessionId, boardKey, moves, reason, nbest })
         sendToEngine,
         engineRuntime
     });
+    markResearchSearchStarted();
     return true;
 }
 
@@ -820,11 +1332,16 @@ function scheduleResearchAction(reason, debounceDelay, staleLog = "") {
     });
 }
 
+function stopResearchStateTracking() {
+    engineRuntime.cancelIdleWait();
+    resetResearchRecoveryState();
+    ResearchSessionState.stopResearchSession();
+}
 
 
 function stopResearchModeSession() {
     if (DEBUG_MODE) console.log("\x1b[36m[SYSTEM] 研究モード終了\x1b[0m");
-    ResearchSessionState.stopResearchSession();
+    stopResearchStateTracking();
     sendToEngine("YXSTOP");
     engineRuntime.setBusy(false);
 }
@@ -853,10 +1370,13 @@ function createGameSessionContext() {
         playRapfiMove: handleRapfiMove,
         initializeGameSession,
         syncAndThink,
+        armGameSearchStartWatchdog: armGameSearchWatchdog,
+        scheduleGameRecovery,
         terminateGame,
         terminateByTimeout,
         finishGameAfterPlayerMoveIfNeeded,
         invalidateGameSearch,
+        resetGameRecoveryState,
         getGameSearchSeq: () => gameSearchSeq,
         clearGameActionTimer,
         bumpGameActionSeq: () => { gameActionSeq++; },
@@ -889,7 +1409,8 @@ function createGameSessionContext() {
         getAnalyzing: () => isAnalysisRunning(),
         setAnalyzing: setAnalysisRunning,
         setResearchMode: (value) => { isResearchMode = value; },
-        stopResearchSession: () => ResearchSessionState.stopResearchSession()
+        stopResearchSession: stopResearchStateTracking,
+        taraguchi
     };
 }
 
@@ -902,7 +1423,7 @@ function createAnalysisContext() {
         finishThinkDebug,
         delay,
         setResearchMode: (value) => { isResearchMode = value; },
-        stopResearchSession: () => ResearchSessionState.stopResearchSession(),
+        stopResearchSession: stopResearchStateTracking,
         setGameRunning: (value) => { isGameRunning = value; },
         setAnalyzing: setAnalysisRunning,
         setAnalysisSearchContext: (moves) => {
@@ -937,6 +1458,7 @@ function stopAnalysisSession({ stopEngine = false } = {}) {
 }
 
 function terminateGame(winnerName) {
+    taraguchi.stop();
     invalidateGameSearch();
     stopGameTimers();
     stopGameLoop();
@@ -952,6 +1474,7 @@ function terminateGame(winnerName) {
 }
 
 function terminateByTimeout(winnerName) {
+    taraguchi.stop();
     invalidateGameSearch();
     stopGameTimers();
 
@@ -1055,8 +1578,11 @@ window.backendAPI_start_game = function(data) {
 window.backendAPI_research_sync = async function(history, nbest, threads, hashSize) {
     if (!isResearchMode) return;
 
+    engineRuntime.cancelIdleWait();
     applyResearchSettings(nbest, threads, hashSize);
     const normalizedMoves = GameState.applyMoveHistory(history, "research_sync");
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
     ResearchSessionState.invalidateResearchPosition(createMoveHistoryKey(normalizedMoves));
 
     if (DEBUG_MODE) {
@@ -1068,6 +1594,9 @@ window.backendAPI_research_sync = async function(history, nbest, threads, hashSi
 
 window.backendAPI_research_invalidate = function(boardKey) {
     if (!isResearchMode) return;
+    engineRuntime.cancelIdleWait();
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
     ResearchSessionState.invalidateResearchPosition(typeof boardKey === 'string' ? boardKey : "");
     finishThinkDebug("research-position-invalidated");
 };
@@ -1078,9 +1607,35 @@ window.backendAPI_player_move = async function(move) {
     await enqueueGameOperation(() => handleGamePlayerMove(createGameSessionContext(), move));
 };
 
+window.backendAPI_ack_rapfi_move = function(data) {
+    if (!pendingRapfiMoveDelivery || data?.token !== pendingRapfiMoveDelivery.token) {
+        if (DEBUG_MODE) {
+            console.warn('[Rapfi recovery][game] Ignored stale renderer move ACK.', {
+                receivedToken: data?.token,
+                pendingToken: pendingRapfiMoveDelivery?.token ?? null
+            });
+        }
+        return;
+    }
+
+    const expected = pendingRapfiMoveDelivery;
+    if (data?.applied === true && data?.boardKey === expected.boardKey) {
+        clearPendingRapfiMoveDelivery();
+        return;
+    }
+
+    logRapfiRecoveryCause('game', `renderer-move-ack-rejected:${data?.reason || 'board-mismatch'}`, {
+        boardKey: expected.boardKey,
+        moveToken: expected.token,
+        rendererBoardKey: data?.boardKey ?? null
+    });
+    armRapfiMoveAckWatchdog();
+};
+
 
 async function takebackPlayerMove(reason = "player takeback") {
     if (takebackInProgress) return false;
+    if (!taraguchi.canPlayerTakeback()) return false;
     takebackInProgress = true;
     try {
         return await takebackGamePlayerMove(createGameSessionContext(), reason);
@@ -1107,6 +1662,7 @@ window.backendAPI_undo_move = function() {
     }
 
     if (GameState.getMoveHistory().length === 0) return;
+    if (isGameRunning && !gameEnded && taraguchi.isActive()) return;
 
     // UIの即時反映
     GameState.popLastMove();
@@ -1136,11 +1692,11 @@ window.backendAPI_undo_move = function() {
                 playerTimer.stop();
                 playerTimer.start();
             }
-            console.log(`[Game DEBUG] Undo to player turn.`);
+            if (DEBUG_MODE) console.log(`[Game DEBUG] Undo to player turn.`);
             return;
         }
 
-        console.log(`[Game DEBUG] Undo to AI turn. Restarting engine...`);
+        if (DEBUG_MODE) console.log(`[Game DEBUG] Undo to AI turn. Restarting engine...`);
         
         // --- カプセル化された起動と二重ガード ---
         const ready = await engineRuntime.ensureReady();
@@ -1180,13 +1736,31 @@ window.backendAPI_finish_game = function() {
     finishGameSession(createGameSessionContext());
 };
 
+// --- Taraguchi-10 開局でのプレイヤー操作 ---
+window.backendAPI_taraguchi_swap_decision = function(swapped) {
+    enqueueGameOperation(() => taraguchi.onSwapDecision(swapped));
+};
+
+window.backendAPI_taraguchi_fifth_choice = function(mode) {
+    enqueueGameOperation(() => taraguchi.onFifthChoice(mode));
+};
+
+window.backendAPI_taraguchi_submit_offers = function(offers) {
+    enqueueGameOperation(() => taraguchi.onSubmitOffers(offers));
+};
+
+window.backendAPI_taraguchi_choose_offer = function(point) {
+    enqueueGameOperation(() => taraguchi.onChooseOffer(point));
+};
+
 // 研究モード切り替え
 window.backendAPI_toggle_research = function(enabled, nbest, threads, hashSize) {
+    taraguchi.stop();
     invalidateGameSearch();
     isResearchMode = enabled;
     isGameRunning = false;
     isRapfiThinking = false;
-    ResearchSessionState.stopResearchSession();
+    stopResearchStateTracking();
 
     if (isAnalysisRunning()) {
         stopAnalysisSession({ stopEngine: true });
@@ -1217,6 +1791,9 @@ window.backendAPI_research_click = function(move) {
         if (!GameState.applyMoveTransaction(x, y, color)) {
             return;
         }
+        engineRuntime.cancelIdleWait();
+        clearResearchWatchdog();
+        clearResearchRecoveryTimer();
         ResearchSessionState.invalidateResearchPosition(GameState.getBoardKey());
         
         // --- Adaptive Debounce ---
@@ -1233,6 +1810,9 @@ window.backendAPI_research_undo = function() {
     if (!isResearchMode || GameState.getMoveHistory().length === 0) return;
     GameState.popLastMove();
     GameState.rebuildBoardFromHistory(); // 変更
+    engineRuntime.cancelIdleWait();
+    clearResearchWatchdog();
+    clearResearchRecoveryTimer();
     ResearchSessionState.invalidateResearchPosition(GameState.getBoardKey());
     
     sendToRenderer('undo_result', { moveHistory: GameState.getMoveHistory() });

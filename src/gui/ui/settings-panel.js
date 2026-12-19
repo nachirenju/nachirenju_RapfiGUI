@@ -13,7 +13,8 @@ import { setDebugMode } from '../../config/constants.js';
 export function installSettingsMethods(proto) {
     proto.openEngineSettings = function() {
         this.engineModalEl.style.display = 'block';
-        this.switchTab('engine');
+        this.updateOpeningRuleUi();
+        this.switchTab('game');
     };
 
     proto.closeEngineSettings = function() {
@@ -105,6 +106,7 @@ export function installSettingsMethods(proto) {
             playerPerMoveSec: document.getElementById('playerPerMoveSec').value,
             aiPerMoveSec: document.getElementById('aiPerMoveSec').value,
             pColor: document.getElementById('playerColor').value,
+            openingRule: document.getElementById('openingRule')?.value || 'standard',
             engMaxMoves: document.getElementById('engMaxMoves').value,
             engThreads: document.getElementById('engThreads').value,
             engMaxNodes: document.getElementById('engMaxNodes').value,
@@ -151,6 +153,7 @@ export function installSettingsMethods(proto) {
                 if (c.playerPerMoveSec !== undefined) document.getElementById('playerPerMoveSec').value = c.playerPerMoveSec;
                 if (c.aiPerMoveSec !== undefined) document.getElementById('aiPerMoveSec').value = c.aiPerMoveSec;
                 if (c.pColor !== undefined) document.getElementById('playerColor').value = c.pColor;
+                if (c.openingRule !== undefined && document.getElementById('openingRule')) document.getElementById('openingRule').value = c.openingRule;
                 if (c.engMaxMoves !== undefined) document.getElementById('engMaxMoves').value = c.engMaxMoves;
                 if (c.engThreads !== undefined) document.getElementById('engThreads').value = c.engThreads;
                 if (c.engMaxNodes !== undefined) document.getElementById('engMaxNodes').value = c.engMaxNodes;
@@ -192,6 +195,7 @@ export function installSettingsMethods(proto) {
                 }
                 this.applyUiSettings();
                 this.updateTimeRuleUi();
+                this.updateOpeningRuleUi();
                 this.applyIOSThreadLimit();
             } catch (e) {}
         }

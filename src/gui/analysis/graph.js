@@ -9,12 +9,78 @@
  * - グラフの描画、リサイズ対応、クリックイベントのハンドリング
  */
 
+function isBlackTurnForRealtimeEval(app, turnColor = null) {
+    const normalizedTurnColor = Number(turnColor);
+    if (normalizedTurnColor === 1) return true;
+    if (normalizedTurnColor === 2) return false;
+    return (app.moveHistory ? app.moveHistory.length : 0) % 2 === 0;
+}
+
+function updateRealtimeEvalPerspectiveLabels(app, turnColor = null) {
+    const isBlackTurn = isBlackTurnForRealtimeEval(app, turnColor);
+    const scoreLabel = document.getElementById('rtEvalLabel');
+    const translate = text => app.translateUiText ? app.translateUiText(text) : text;
+
+    if (scoreLabel) scoreLabel.textContent = translate(isBlackTurn ? '黒番評価値:' : '白番評価値:');
+}
+
+function updateRealtimeWinRateBar(app, blackWinRatePct = null) {
+    const blackBar = document.getElementById('rtBlackWinRateBar');
+    const blackText = document.getElementById('rtBlackWinRateText');
+    const whiteText = document.getElementById('rtWhiteWinRateText');
+    const bar = document.getElementById('rtWinRateBar');
+    const translate = text => app.translateUiText ? app.translateUiText(text) : text;
+    const blackLabel = translate('黒');
+    const whiteLabel = translate('白');
+
+    if (blackWinRatePct === null || !Number.isFinite(blackWinRatePct)) {
+        if (blackBar) blackBar.style.width = '50%';
+        if (blackText) blackText.textContent = `${blackLabel} --%`;
+        if (whiteText) whiteText.textContent = `${whiteLabel} --%`;
+        if (bar) bar.setAttribute('aria-label', `${blackLabel} --%, ${whiteLabel} --%`);
+        return;
+    }
+
+    const blackRate = Math.max(0, Math.min(100, Math.round(blackWinRatePct)));
+    const whiteRate = 100 - blackRate;
+    if (blackBar) blackBar.style.width = `${blackRate}%`;
+    if (blackText) blackText.textContent = `${blackLabel} ${blackRate}%`;
+    if (whiteText) whiteText.textContent = `${whiteLabel} ${whiteRate}%`;
+    if (bar) bar.setAttribute('aria-label', `${blackLabel} ${blackRate}%, ${whiteLabel} ${whiteRate}%`);
+}
+
+function updateRealtimeEvalComment(app, { blackWinRatePct, isMate, scoreVal, isBlackTurn }) {
+    const commentEl = document.getElementById('rtEvalComment');
+    if (!commentEl) return;
+    const translate = text => app.translateUiText ? app.translateUiText(text) : text;
+
+    let commentKey = '互角';
+    let commentColor = '#6c757d';
+    if (isMate) {
+        const currentTurnWins = scoreVal > 0;
+        const blackWins = isBlackTurn ? currentTurnWins : !currentTurnWins;
+        commentKey = blackWins ? '黒勝ち' : '白勝ち';
+        commentColor = blackWins ? '#2F80FF' : '#FF5C7A';
+    } else if (blackWinRatePct > 60 || blackWinRatePct < 40) {
+        const blackLeads = blackWinRatePct > 60;
+        const leadingRate = blackLeads ? blackWinRatePct : 100 - blackWinRatePct;
+        const side = blackLeads ? '黒' : '白';
+        const status = leadingRate >= 90 ? '勝勢' : leadingRate >= 76 ? '優勢' : '有利';
+        commentKey = `${side}${status}`;
+        commentColor = blackLeads ? '#2F80FF' : '#FF5C7A';
+    }
+
+    commentEl.textContent = translate(commentKey);
+    commentEl.style.color = commentColor;
+}
+
 export function installGraphMethods(proto) {
-    proto.updateRealtimeEval = function(rawScoreStr) {
+    proto.updateRealtimeEval = function(rawScoreStr, turnColor = null) {
             // 表示パネルが存在しない場合は何もしない
             const scoreEl = document.getElementById('rtEvalScore');
-            const rateEl = document.getElementById('rtWinRate');
-            if (!scoreEl || !rateEl) return;
+            if (!scoreEl) return;
+            updateRealtimeEvalPerspectiveLabels(this, turnColor);
+            rawScoreStr = String(rawScoreStr ?? '0');
 
             // 1. エンジンの数値をそのままテキストとして採用
             // (Eval 452 なら "+452", Eval -100 なら "-100" と表示)
@@ -39,10 +105,17 @@ export function installGraphMethods(proto) {
 
             // 4. 表示の反映
             scoreEl.textContent = scoreDisplay;
-            rateEl.textContent = winRatePct + "%";
             
             // 色分け：黒有利：#2F80FF、白有利：#FF5C7A、互角：#B8C0CC
-            const isBlackTurn = (this.moveHistory ? this.moveHistory.length : 0) % 2 === 0;
+            const isBlackTurn = isBlackTurnForRealtimeEval(this, turnColor);
+            const blackWinRatePct = isBlackTurn ? winRatePct : 100 - winRatePct;
+            updateRealtimeWinRateBar(this, blackWinRatePct);
+            updateRealtimeEvalComment(this, {
+                blackWinRatePct,
+                isMate: rawScoreStr.toUpperCase().includes('M'),
+                scoreVal,
+                isBlackTurn
+            });
             let color = '#B8C0CC'; // 互角
             
             let isBlackAdv = false;
@@ -63,18 +136,21 @@ export function installGraphMethods(proto) {
             }
             
             scoreEl.style.color = color;
-            rateEl.style.color = color;
         
     };
 
     proto.clearRealtimeEval = function() {
+            updateRealtimeEvalPerspectiveLabels(this);
+            updateRealtimeWinRateBar(this);
             const scoreEl = document.getElementById('rtEvalScore');
-            const rateEl = document.getElementById('rtWinRate');
-            if (scoreEl && rateEl) {
+            const commentEl = document.getElementById('rtEvalComment');
+            if (scoreEl) {
                 scoreEl.textContent = "--";
                 scoreEl.style.color = "#B8C0CC";
-                rateEl.textContent = "--%";
-                rateEl.style.color = "#B8C0CC";
+            }
+            if (commentEl) {
+                commentEl.textContent = '--';
+                commentEl.style.color = '#B8C0CC';
             }
         
     };

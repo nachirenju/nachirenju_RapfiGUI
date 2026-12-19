@@ -490,6 +490,7 @@ export function installChallengeMethods(proto) {
             // 3. UI盤面の再現と同期
             this.resetBoardTo(this.moveHistory);
             this.updateNotationText();
+            this.clearRealtimeEval();
 
             // 4. 手番とユーザー色の厳密な確定
             const nextTurn = (this.moveHistory.length % 2 === 0) ? 1 : 2;

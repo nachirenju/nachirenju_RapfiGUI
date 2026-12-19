@@ -101,3 +101,20 @@ export function startChallengeGame(options) {
 export function stopAllActiveModesForChallenge() {
     return getApi()?.stopAllActiveModesForChallenge?.();
 }
+
+// --- Taraguchi-10 開局 ---
+export function taraguchiSwapDecision(swapped) {
+    getApi()?.taraguchiSwapDecision?.(swapped);
+}
+
+export function taraguchiFifthChoice(mode) {
+    getApi()?.taraguchiFifthChoice?.(mode);
+}
+
+export function taraguchiSubmitOffers(offers) {
+    getApi()?.taraguchiSubmitOffers?.(offers);
+}
+
+export function taraguchiChooseOffer(point) {
+    getApi()?.taraguchiChooseOffer?.(point);
+}

@@ -39,21 +39,41 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
     function getIsReady() { return isReady; }
     function getIsStarting() { return isStarting; }
     function getIsBusy() { return isBusy; }
+    function getHasProcess() { return Boolean(rapfiProcess); }
     function getSupportsThreads() { return currentEngineSupportsThreads; }
     function getIsIOS() { return currentEngineIsIOS; }
 
+    function settleIdleWait(success) {
+        const resolver = engineStopResolver;
+        engineStopResolver = null;
+        engineIdlePromise = null;
+        if (resolver) resolver(success);
+    }
+
     function markIdle() {
         isBusy = false;
-        if (engineStopResolver) {
-            engineStopResolver();
-            engineStopResolver = null;
-        }
+        settleIdleWait(true);
     }
 
     function markIdleAfterSearchOutput() {
         const wasBusy = isBusy;
         markIdle();
         return wasBusy;
+    }
+
+    function markUnavailable({ terminateWorker = false } = {}) {
+        isBusy = false;
+        settleIdleWait(false);
+        isReady = false;
+        isStarting = false;
+        readyWaiters.resolveAll(false);
+
+        const worker = rapfiWorker;
+        if (terminateWorker && worker) {
+            try { worker.terminate(); } catch(e) {}
+        }
+        if (rapfiWorker === worker) rapfiWorker = null;
+        rapfiProcess = null;
     }
 
     function send(cmd, options = {}) {
@@ -81,20 +101,20 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
         send("YXSTOP");
         
         engineIdlePromise = new Promise(resolve => {
-            engineStopResolver = () => {
-                engineIdlePromise = null;
-                resolve(true);
-            };
+            const resolver = success => resolve(success);
+            engineStopResolver = resolver;
             setTimeout(() => {
-                if (engineStopResolver) {
+                if (engineStopResolver === resolver) {
                     if (DEBUG_MODE) console.log("[EngineRuntime DEBUG] ensureIdle timed out");
-                    engineStopResolver = null;
-                    engineIdlePromise = null;
-                    resolve(false);
+                    settleIdleWait(false);
                 }
             }, timeoutMs);
         });
         return engineIdlePromise;
+    }
+
+    function cancelIdleWait() {
+        settleIdleWait(false);
     }
 
     function discard(reason) {
@@ -103,10 +123,7 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
         rapfiGeneration++;
         if (DEBUG_MODE) console.log(`[EngineRuntime] Discarding engine: ${reason}`);
         
-        if (engineStopResolver) {
-            engineStopResolver();
-            engineStopResolver = null;
-        }
+        settleIdleWait(false);
         
         isBusy = false;
         isReady = false;
@@ -222,6 +239,7 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
                     },
                     onExit: (c) => {
                         if (currentGeneration !== rapfiGeneration) return;
+                        markUnavailable();
                         if (onExit) onExit(c);
                     },
                     setStatus: (s) => {
@@ -307,24 +325,20 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
                     readyWaiters.resolveAll();
                     if (onReady) onReady();
                 } else if (type === 'error') {
-                    isStarting = false;
-                    isReady = false;
                     console.error('[Engine error]', data);
-                    readyWaiters.resolveAll(false);
+                    markUnavailable({ terminateWorker: true });
                     if (onError) onError(data);
                 } else if (type === 'exit') {
-                    isStarting = false;
+                    markUnavailable({ terminateWorker: true });
                     if (onExit) onExit(data);
                 }
             };
 
             rapfiWorker.onerror = (err) => {
                 if (currentGeneration !== rapfiGeneration) return;
-                isStarting = false;
-                isReady = false;
                 console.error('[Worker error]', err);
                 const detail = err && (err.message || err.type || err.toString()) || 'unknown worker error';
-                readyWaiters.resolveAll(false);
+                markUnavailable({ terminateWorker: true });
                 if (onError) onError(detail);
             };
 
@@ -364,8 +378,10 @@ export function createEngineRuntime({ onLine, onStatus, onReady, onExit, onError
         getIsReady,
         getIsStarting,
         getIsBusy,
+        getHasProcess,
         getSupportsThreads,
         getIsIOS,
+        cancelIdleWait,
         setBusy: (val) => { isBusy = val; },
         markIdle,
         markIdleAfterSearchOutput,

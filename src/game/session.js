@@ -35,6 +35,7 @@ export function pauseRunningTimer(timer) {
 
 export function resetGameStateForStart(ctx, data) {
     ctx.invalidateGameSearch();
+    ctx.resetGameRecoveryState();
     stopGameTimers(ctx);
     ctx.setPlayerTimer(null);
     ctx.setRapfiTimer(null);
@@ -97,6 +98,15 @@ export function startInitialTurn(ctx, data, nextColor) {
     const rapfiTimer = ctx.getRapfiTimer();
     const shouldPlayCenterOpening = GameState.getMoveHistory().length === 0 && nextColor === 1;
 
+    // Taraguchi-10: 開局（交換・着手範囲）は専用コントローラが進行する
+    if (ctx.taraguchi?.isOpeningActive()) {
+        if (ctx.getAiVsAi()) ctx.setAiColorGlobal(nextColor);
+        const playerStarts = !ctx.getAiVsAi() && ctx.getGlobalPlayerColor() === nextColor;
+        ctx.sendToRenderer('game_started', { turn: playerStarts ? 'player' : 'rapfi', nextColor, playerTime: data.playerTime, aiTime: data.aiTime });
+        ctx.taraguchi.beginTurn();
+        return;
+    }
+
     if (ctx.getAiVsAi()) {
         ctx.setAiColorGlobal(nextColor);
         ctx.setRapfiThinking(true);
@@ -109,7 +119,10 @@ export function startInitialTurn(ctx, data, nextColor) {
 
         ctx.sendToRenderer('game_started', { turn: 'rapfi', nextColor, playerTime: data.playerTime, aiTime: data.aiTime });
         if (shouldPlayCenterOpening) ctx.playRapfiMove(7, 7);
-        else ctx.syncAndThink(ctx.getAiColorGlobal());
+        else {
+            ctx.armGameSearchStartWatchdog(GameState.getBoardKey());
+            ctx.syncAndThink(ctx.getAiColorGlobal());
+        }
         return;
     }
 
@@ -121,7 +134,10 @@ export function startInitialTurn(ctx, data, nextColor) {
         if (rapfiTimer) rapfiTimer.start();
         ctx.sendToRenderer('game_started', { turn: 'rapfi', nextColor, playerTime: data.playerTime, aiTime: data.aiTime });
         if (shouldPlayCenterOpening) ctx.playRapfiMove(7, 7);
-        else ctx.syncAndThink(ctx.getAiColorGlobal());
+        else {
+            ctx.armGameSearchStartWatchdog(GameState.getBoardKey());
+            ctx.syncAndThink(ctx.getAiColorGlobal());
+        }
     }
 }
 
@@ -140,6 +156,7 @@ export async function startGameSession(ctx, data) {
     }
 
     await ctx.initializeGameSession();
+    ctx.taraguchi?.start(data.openingRule, data.initialStones || []);
     applyInitialStones(data.initialStones || []);
 
     ctx.setGameRunning(true);
@@ -155,6 +172,17 @@ export async function handlePlayerMove(ctx, move) {
 
     const x = parseInt(move.x), y = parseInt(move.y);
     const color = GameState.getNextColor();
+
+    // Taraguchi-10 開局中は手番・着手範囲をチェックし、違反なら盤面を戻す
+    const openingActive = ctx.getGameRunning() && !ctx.getGameEnded() && ctx.taraguchi?.isOpeningActive();
+    if (openingActive) {
+        const error = ctx.taraguchi.validatePlayerMove(x, y);
+        if (error) {
+            ctx.taraguchi.rejectPlayerMove(error);
+            return;
+        }
+    }
+
     if (!GameState.applyMoveTransaction(x, y, color)) {
         return;
     }
@@ -163,10 +191,18 @@ export async function handlePlayerMove(ctx, move) {
 
     if (ctx.finishGameAfterPlayerMoveIfNeeded(x, y, color)) return;
 
+    if (openingActive) {
+        ctx.taraguchi.afterMove();
+        return;
+    }
+
     if (ctx.getGameRunning() && !ctx.getGameEnded()) {
         const playerTimer = ctx.getPlayerTimer();
         const rapfiTimer = ctx.getRapfiTimer();
         if (playerTimer) playerTimer.stop();
+        ctx.setRapfiThinking(true);
+        if (rapfiTimer) rapfiTimer.start();
+        ctx.armGameSearchStartWatchdog(GameState.getBoardKey());
 
         const ready = await ctx.engineRuntime.ensureReady();
         if (!ready) {
@@ -177,8 +213,6 @@ export async function handlePlayerMove(ctx, move) {
         if (!ctx.getGameRunning() || ctx.getGameEnded()) return;
 
         if (DEBUG_MODE) console.log(`[AppCore DEBUG] Player moved. Setting isRapfiThinking = true and calling syncAndThink`);
-        ctx.setRapfiThinking(true);
-        if (rapfiTimer) rapfiTimer.start();
         void ctx.syncAndThink(ctx.getAiColorGlobal());
     }
 }
@@ -267,7 +301,9 @@ export async function startChallengeGameSession(ctx, data) {
     if (DEBUG_MODE) console.log("\x1b[33m[SYSTEM] 挑戦対局開始\x1b[0m");
 
     stopGameTimers(ctx);
+    ctx.taraguchi?.stop();
     ctx.invalidateGameSearch();
+    ctx.resetGameRecoveryState();
     ctx.setPlayerTimer(null);
     ctx.setRapfiTimer(null);
     ctx.setIntentionalKill(false);

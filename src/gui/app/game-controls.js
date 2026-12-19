@@ -17,6 +17,7 @@ export function installGameControlMethods(proto) {
     };
 
     proto.resetResearchUiForCurrentPosition = function() {
+        this.clearRealtimeEval();
         this.researchCandidates = {};
         this.currentResearchDepth = 0;
         this.researchBoardKey = this.getResearchBoardKey();
@@ -47,7 +48,15 @@ export function installGameControlMethods(proto) {
 
     proto.canTakebackMove = function() {
             if (!this.gameActive || this.isAiVsAi() || this.takebackPending) return false;
-            const playerColor = parseInt(document.getElementById('playerColor').value);
+            const playerColor = this.getHumanPlayerColor();
+            if (this.isTaraguchiActive()) {
+                // Taraguchi-10: 開局（5手目まで）は待ったできない
+                if (this.isTaraguchiOpeningActive()) return false;
+                for (let i = this.moveHistory.length - 1; i >= 0; i--) {
+                    if (this.moveHistory[i].color === playerColor) return i >= 5;
+                }
+                return false;
+            }
             return this.moveHistory.some(move => move.color === playerColor);
         
     };
@@ -101,8 +110,9 @@ export function installGameControlMethods(proto) {
                 if (backendCommands.hasBackendApi()) backendCommands.playerMove({ x, y });
                 return;
             }
+            if (this.handleTaraguchiClick(x, y)) return;
             if (!this.isPlayerTurn) return;
-            const playerColor = parseInt(document.getElementById('playerColor').value);
+            const playerColor = this.getHumanPlayerColor();
             if (playerColor === BLACK) {
                 this.board[y][x] = BLACK;
                 const forbidden = this.checkForbidden(x, y, false, true);
@@ -121,6 +131,7 @@ export function installGameControlMethods(proto) {
             }
             this.isPlayerTurn = false; 
             this.activeSide = 'rapfi';
+            this.clearRealtimeEval();
             this.lastTick = performance.now();
             if (backendCommands.hasBackendApi()) backendCommands.playerMove({ x, y });
         
@@ -159,6 +170,10 @@ export function installGameControlMethods(proto) {
             this.stopAnalysisModeUi();
             this.clearChallengeModeUi();
             this.clearRealtimeEval();
+
+            // Taraguchi-10 は空の盤面から開始する
+            const openingRule = this.getOpeningRuleSetting();
+            if (!this.prepareTaraguchiStart()) return;
 
             //二局目以降設定ON時、盤面リセットの確認
            const shouldConfirm = document.getElementById('confResetBoard').checked;
@@ -229,6 +244,7 @@ export function installGameControlMethods(proto) {
                     turnTimePercent,
                     turnTimeMarginMs,
                     playerColor: parseInt(pColor), initialStones: this.moveHistory,
+                    openingRule,
                     engineSettings: engineSettings 
                 });
                 this.statusEl.textContent = "対局開始処理中...";

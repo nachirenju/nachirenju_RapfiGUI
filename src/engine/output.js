@@ -62,6 +62,7 @@ export function parsePvSearchLine(line, moveHistory, nextColor) {
     let score = 0;
     const scoreMatch = line.match(REGEX_SCORE_PV);
     if (scoreMatch) score = parseRapfiScore(scoreMatch[1]);
+    const scoreText = scoreMatch ? scoreMatch[1] : '0';
 
     const rankMatch = line.match(REGEX_MULTI_PV);
     const rank = rankMatch ? parseInt(rankMatch[1], 10) : 1;
@@ -71,7 +72,7 @@ export function parsePvSearchLine(line, moveHistory, nextColor) {
     const moveCoords = movesStr.length > 0 ? fromNotation(movesStr[0]) : null;
     const currentPV = movesStr.map(move => fromNotation(move)).filter(move => move !== null);
 
-    return { depth, score, rank, movesStr, moveCoords, currentPV };
+    return { depth, score, scoreText, rank, movesStr, moveCoords, currentPV };
 }
 
 export function parseInlineEvalScore(line) {

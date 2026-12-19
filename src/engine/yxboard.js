@@ -23,6 +23,14 @@ export function createYXBoardCommand(moves) {
     return `${cmd} DONE`;
 }
 
+/** 探索で候補から除外する点（YXBLOCK）。YXBOARD と同じ1行形式で送る。 */
+export function createYXBlockCommand(points) {
+    const coords = (points || [])
+        .filter(p => typeof p.x === 'number' && typeof p.y === 'number')
+        .map(p => `${p.x},${p.y}`);
+    return `YXBLOCK ${coords.join(' ')} DONE`;
+}
+
 export function formatMovesForEngineDebug(moves, toNotation) {
     return (moves || [])
         .map(move => `${move.x},${move.y},${move.color}[${toNotation(move.x, move.y)}]`)

@@ -115,6 +115,38 @@ body {
             height: auto;
             aspect-ratio: 1 / 1;
         }
+
+        .realtime-winrate-labels {
+            display: flex;
+            justify-content: space-between;
+            margin: 0 2px 3px;
+            font-size: 12px;
+            font-weight: bold;
+            color: #445;
+        }
+
+        .realtime-winrate-bar {
+            display: flex;
+            width: 100%;
+            height: 18px;
+            overflow: hidden;
+            border: 1px solid #8a8f98;
+            border-radius: 9px;
+            box-sizing: border-box;
+            background: #f5f5f5;
+            box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+        }
+
+        .realtime-winrate-black {
+            width: 50%;
+            background: linear-gradient(90deg, #111, #3c4148);
+            transition: width 350ms ease;
+        }
+
+        .realtime-winrate-white {
+            flex: 1;
+            background: linear-gradient(90deg, #e8e8e8, #fff);
+        }
      
         .nav-buttons {
             display: flex; flex-direction: column; justify-content: center; gap: 4px;
@@ -503,7 +535,6 @@ body {
         .modal-list li:hover { background-color: #f0f8ff; }
         .modal-list li.selected { background-color: #cce5ff; color: #004085; font-weight: bold; }
         .list-text { flex: 1; padding-right: 10px; word-break: break-all; }
-}
 
         .list-thumb { width: 100px; height: 100px; background-color: #F9EBCF; border: 1px solid #888; flex-shrink: 0; }
         .modal-footer { margin-top: 15px; display: flex; justify-content: flex-end; gap: 10px; }
@@ -594,6 +625,39 @@ body {
         }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
+
+        /* 設定画面: タブは折り返して全部見えるようにする */
+        .settings-title { font-size: 16px; font-weight: bold; color: #334155; margin-bottom: 8px; }
+        .settings-tabs { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; border-bottom: none; }
+        .settings-tabs .tab-btn { min-width: 0; padding: 8px 2px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .settings-section-title {
+            margin: 12px 0 6px; padding-bottom: 3px;
+            font-size: 12px; font-weight: bold; color: #007bff;
+            border-bottom: 1px solid #dbe4f0;
+        }
+        .settings-section-title:first-child { margin-top: 0; }
+        #timeSettingsMount .time-settings-panel,
+        #timeSettingsMount .color-settings-panel { margin-bottom: 6px; }
+        .rule-desc {
+            margin: 4px 0 10px; padding: 8px 10px;
+            font-size: 12px; line-height: 1.6; color: #475569;
+            background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
+        }
+        .rule-desc ul { margin: 4px 0; padding-left: 18px; }
+        .rule-desc .rule-note { margin-top: 4px; font-size: 11px; color: #64748b; }
+
+        /* Taraguchi-10 開局中: 操作ボタン行の「挑戦」「研究」などを隠し、交換などのボタンを出す */
+        .nav-row-actions.tg-opening .tg-hide-during-opening { display: none !important; }
+        .nav-row-actions .tg-btn { min-width: 84px; font-weight: bold; touch-action: manipulation; }
+        .nav-row-actions .tg-btn-primary { background: #2563eb !important; border-color: #1d4ed8 !important; color: #fff !important; }
+        .nav-row-actions .tg-btn:disabled { opacity: 0.5; cursor: default; }
+        #status .tg-status-event { font-size: 12px; font-weight: normal; color: #64748b; }
+        #status .tg-status-sub { font-size: 12px; font-weight: normal; color: #1d4ed8; }
+        @media (max-width: 600px) {
+            .settings-tabs { grid-template-columns: repeat(4, 1fr); }
+            .settings-tabs .tab-btn { padding: 10px 2px; font-size: 12px; }
+            .nav-row-actions .tg-btn { flex: 1 1 30%; min-height: 44px; font-size: 15px; }
+        }
 
         #portalExportModal {
             position: fixed;
@@ -1057,13 +1121,21 @@ body {
                 </summary>
                 <div style="padding: 12px; text-align: center; background: #fcfcfc; border-top: 1px solid #eee;">
                     <div style="margin-bottom: 8px;">
-                        <span style="font-size: 12px; color: #666;">評価値:</span>
+                        <span id="rtEvalLabel" style="font-size: 12px; color: #666;">黒番評価値:</span>
                         <span id="rtEvalScore" style="font-family: monospace; font-size: 20px; font-weight: bold; margin-left: 5px; min-width: 60px; display: inline-block;">--</span>
                         
                         <span style="margin: 0 15px; color: #ccc;">|</span>
                         
-                        <span style="font-size: 12px; color: #666;">勝率:</span>
-                        <span id="rtWinRate" style="font-family: monospace; font-size: 20px; font-weight: bold; margin-left: 5px; min-width: 50px; display: inline-block;">--%</span>
+                        <span style="font-size: 12px; color: #666;" data-i18n="形勢:">形勢:</span>
+                        <span id="rtEvalComment" style="font-size: 16px; font-weight: bold; margin-left: 5px; min-width: 60px; display: inline-block;">--</span>
+                    </div>
+                    <div class="realtime-winrate-labels">
+                        <span id="rtBlackWinRateText">黒 --%</span>
+                        <span id="rtWhiteWinRateText">白 --%</span>
+                    </div>
+                    <div id="rtWinRateBar" class="realtime-winrate-bar" role="img" aria-label="黒 --%、白 --%">
+                        <div id="rtBlackWinRateBar" class="realtime-winrate-black"></div>
+                        <div class="realtime-winrate-white"></div>
                     </div>
                     
                 </div>
@@ -1103,12 +1175,13 @@ body {
                     <button class="btn btn-secondary" onclick="app.exportRenjuPortalUrl()">Portal</button>
                     </div>
                     <div class="nav-row nav-row-actions">
-                        <button id="btnChallenge" class="nav-btn action-btn analyze-action" style="background:#e83e8c; border-color:#d3337e;" onclick="app.openChallengeModal()" disabled>挑戦</button>
-                        <button id="btnSkipChallenge" class="nav-btn action-btn" style="display:none; background:#6f42c1; border-color:#59359a; color:white;" onclick="app.skipChallenge()" data-i18n="Skip">Skip</button>
+                        <button id="btnChallenge" class="nav-btn action-btn analyze-action tg-hide-during-opening" style="background:#e83e8c; border-color:#d3337e;" onclick="app.openChallengeModal()" disabled>挑戦</button>
+                        <button id="btnSkipChallenge" class="nav-btn action-btn tg-hide-during-opening" style="display:none; background:#6f42c1; border-color:#59359a; color:white;" onclick="app.skipChallenge()" data-i18n="Skip">Skip</button>
+                        <span id="taraguchiActions" style="display:none;"></span>
                         <button id="btnStart" class="nav-btn action-btn start-action" onclick="app.handleGameControl()" disabled>対局開始</button>
-                        <button id="btnResearch" class="nav-btn action-btn research-action" onclick="app.toggleResearchMode()" disabled>研究</button>
-                        <button class="nav-btn action-btn pv-action" onclick="app.togglePvWindow()">読み筋</button>
-                        <button class="nav-btn action-btn analyze-action analyze-btn" onclick="app.startAnalysis()" disabled>解析</button>
+                        <button id="btnResearch" class="nav-btn action-btn research-action tg-hide-during-opening" onclick="app.toggleResearchMode()" disabled>研究</button>
+                        <button class="nav-btn action-btn pv-action tg-hide-during-opening" onclick="app.togglePvWindow()">読み筋</button>
+                        <button class="nav-btn action-btn analyze-action analyze-btn tg-hide-during-opening" onclick="app.startAnalysis()" disabled>解析</button>
                         <button id="btnTakeback" class="nav-btn action-btn takeback-action" onclick="app.takebackMove()" disabled>待った</button>
                         <button class="nav-btn action-btn icon-btn settings-action" onclick="app.openEngineSettings()" aria-label="詳細設定" title="詳細設定">⚙</button>
                     </div>
@@ -1320,55 +1393,78 @@ body {
 
     <div id="engineModal" class="modal">
         <div class="modal-content" style="width: 450px;">
-            <div id="timeSettingsMount"></div>
-            
-            <div class="tab-header">
-                <button class="tab-btn active" onclick="app.switchTab('engine')">対局 (Engine)</button>
-                <button class="tab-btn" onclick="app.switchTab('analysis')">解析 (Analysis)</button>
-                <button class="tab-btn" onclick="app.switchTab('challenge')" data-i18n="挑戦">挑戦</button>
-                <button class="tab-btn" onclick="app.switchTab('ui')">UI</button>
+            <div class="settings-title">設定</div>
+            <div class="tab-header settings-tabs">
+                <button class="tab-btn active" data-tab="game" onclick="app.switchTab('game')">対局</button>
+                <button class="tab-btn" data-tab="rule" onclick="app.switchTab('rule')">ルール</button>
+                <button class="tab-btn" data-tab="strength" onclick="app.switchTab('strength')">AIの強さ</button>
+                <button class="tab-btn" data-tab="engine" onclick="app.switchTab('engine')">エンジン</button>
+                <button class="tab-btn" data-tab="analysis" onclick="app.switchTab('analysis')">解析</button>
+                <button class="tab-btn" data-tab="challenge" onclick="app.switchTab('challenge')" data-i18n="挑戦">挑戦</button>
+                <button class="tab-btn" data-tab="ui" onclick="app.switchTab('ui')">UI</button>
             </div>
-            
 
-            <div id="tab-engine" class="tab-content active">
+            <div id="tab-game" class="tab-content active">
                 <div class="controls" style="box-shadow:none; padding:0; background:transparent;">
-                    <div class="row" style="margin-bottom:10px; border-bottom:1px dashed #ccc; padding-bottom:10px;">
+                    <div class="settings-section-title">持ち時間・手番</div>
+                    <div id="timeSettingsMount"></div>
+                    <div class="settings-section-title">対局開始時</div>
+                    <div class="row">
                         <input type="checkbox" id="confResetBoard" style="width:20px; height:20px;">
                         <label for="confResetBoard" style="cursor:pointer;">
                             2局目以降、開始時に盤面リセットを確認する<br>
                             <span style="font-size:10px; font-weight:normal; color:#666;">(OFFの場合、確認せず現在の盤面から対局を開始します)</span>
                         </label>
                     </div>
-                  <div class="row">
-    <label>引き分け手数<br><span style="font-size:10px; font-weight:normal;">(0:無制限, 150:旧ルールに準拠 / Rapfiへは200固定送信)</span></label>
-    <input type="number" id="engMaxMoves" value="150">
-</div>
+                </div>
+            </div>
+
+            <div id="tab-rule" class="tab-content">
+                <div class="controls" style="box-shadow:none; padding:0; background:transparent;">
+                    <div class="settings-section-title">開局ルール</div>
                     <div class="row">
-                        <label>スレッド数 (THREAD_NUM)</label>
-                        <input type="number" id="engThreads" value="1" min="1">
+                        <label for="openingRule">開局ルール</label>
+                        <select id="openingRule" onchange="app.updateOpeningRuleUi()">
+                            <option value="standard" selected>標準連珠</option>
+                            <option value="taraguchi10">Taraguchi-10</option>
+                        </select>
                     </div>
-                    <div id="iosThreadNotice" style="display:none; margin:-2px 0 8px; font-size:11px; color:#64748b;">
-                        iOSではマルチスレッドは使えません
+                    <div id="ruleDescStandard" class="rule-desc">
+                        <div>開局の制限なしで対局します。黒には禁手があります。</div>
                     </div>
+                    <div id="ruleDescTaraguchi10" class="rule-desc" style="display:none;">
+                        <div>1〜4手目は中央の範囲内に打ち、1手ごとに相手は黒白を交換できます。</div>
+                        <ul>
+                            <li><span>1手目:</span> <span>天元</span></li>
+                            <li><span>2手目:</span> <span>中央3×3</span></li>
+                            <li><span>3手目:</span> <span>中央5×5</span></li>
+                            <li><span>4手目:</span> <span>中央7×7</span></li>
+                            <li><span>5手目:</span> <span>中央9×9に1手（相手は交換可）か、10個提示して白が1つ選ぶ</span></li>
+                        </ul>
+                        <div>交換ボタンを押さずに打つと「交換しない」として進みます。</div>
+                        <div class="rule-note">※Taraguchi-10は空の盤面から開始します。挑戦モードには適用されません。</div>
+                    </div>
+                    <div class="settings-section-title">終局</div>
                     <div class="row">
-                        <label>最大ノード (MAX_NODE/k)<br><span style="font-size:10px; font-weight:normal;">(0:無制限)</span></label>
-                        <input type="number" id="engMaxNodes" value="0">
+                        <label>引き分け手数<br><span style="font-size:10px; font-weight:normal;">(0:無制限, 150:旧ルールに準拠 / Rapfiへは200固定送信)</span></label>
+                        <input type="number" id="engMaxMoves" value="150">
                     </div>
+                </div>
+            </div>
+
+            <div id="tab-strength" class="tab-content">
+                <div class="controls" style="box-shadow:none; padding:0; background:transparent;">
                     <div class="row">
-                        <label>最大深さ (MAX_DEPTH)<br><span style="font-size:10px; font-weight:normal;">(10~15程度で人間に近い挙動になります。0:無制限)</span></label>
-                        <input type="number" id="engMaxDepth" value="50">
+                        <input type="checkbox" id="engHumanStyle" style="width:20px; height:20px;">
+                        <label for="engHumanStyle" style="color:#28a745; cursor:pointer;">
+                            人間の強豪らしい打ち筋 (Play like a strong human player)<br>
+                            <span style="font-size:10px; font-weight:normal; color:#666;">※<br>有効時、他の全ての設定に優先して独自の設定が適用されます。<br></span>
+                        </label>
                     </div>
+                    <div class="settings-section-title">手の選び方</div>
                     <div class="row">
                         <label>候補手の数 (MultiPV)<br><span style="font-size:10px; font-weight:normal;">(候補手から完全ランダムに手が選ばれる)</span></label>
                         <input type="number" id="engMultiPV" value="1" min="1" max="100" style="width:50px;">
-                    </div>
-                    <div class="row">
-                        <label>思考時間の割合 (%)<br><span style="font-size:10px; font-weight:normal;">持ち時間＋加算ルールで、残り時間の何%を一手に使うか</span></label>
-                        <input type="number" id="engTurnTimePercent" value="20" min="1" max="100" step="1" style="width:60px; text-align:right;">
-                    </div>
-                    <div class="row">
-                        <label>思考時間マージン (ms)<br><span style="font-size:10px; font-weight:normal;">通信遅延対策として一手の思考時間から差し引く時間</span></label>
-                        <input type="number" id="engTurnTimeMarginMs" value="500" min="0" step="100" style="width:70px; text-align:right;">
                     </div>
                     <div class="row">
                         <label>悪手除外の閾値<br><span style="font-size:10px; font-weight:normal;">(候補手からのランダム選択において評価値がこの数値より悪い手を可能な限り避ける)</span></label>
@@ -1382,12 +1478,36 @@ body {
                         <label>メイト見逃し (N手以上)<br><span style="font-size:10px; font-weight:normal;">(N手以上のメイトを可能な限り確実に見送り、その他の手から選択する。<br>但し数値上見逃さないメイトがあっても着手はランダムで選ばれる。0で無効)</span></label>
                         <input type="number" id="engMissMateRate" value="30" min="0" style="width:50px; text-align:right;">
                     </div>
-                    <div class="row" style="margin-top:10px; border-top:1px dashed #ccc; padding-top:10px;">
-                        <input type="checkbox" id="engHumanStyle" style="width:20px; height:20px;">
-                        <label for="engHumanStyle" style="color:#28a745; cursor:pointer;">
-                            人間の強豪らしい打ち筋 (Play like a strong human player)<br>
-                            <span style="font-size:10px; font-weight:normal; color:#666;">※<br>有効時、他の全ての設定に優先して独自の設定が適用されます。<br></span>
-                        </label>
+                    <div class="settings-section-title">読みの深さ</div>
+                    <div class="row">
+                        <label>最大深さ (MAX_DEPTH)<br><span style="font-size:10px; font-weight:normal;">(10~15程度で人間に近い挙動になります。0:無制限)</span></label>
+                        <input type="number" id="engMaxDepth" value="50">
+                    </div>
+                    <div class="row">
+                        <label>最大ノード (MAX_NODE/k)<br><span style="font-size:10px; font-weight:normal;">(0:無制限)</span></label>
+                        <input type="number" id="engMaxNodes" value="0">
+                    </div>
+                </div>
+            </div>
+
+            <div id="tab-engine" class="tab-content">
+                <div class="controls" style="box-shadow:none; padding:0; background:transparent;">
+                    <div class="settings-section-title">思考時間</div>
+                    <div class="row">
+                        <label>思考時間の割合 (%)<br><span style="font-size:10px; font-weight:normal;">持ち時間＋加算ルールで、残り時間の何%を一手に使うか</span></label>
+                        <input type="number" id="engTurnTimePercent" value="20" min="1" max="100" step="1" style="width:60px; text-align:right;">
+                    </div>
+                    <div class="row">
+                        <label>思考時間マージン (ms)<br><span style="font-size:10px; font-weight:normal;">通信遅延対策として一手の思考時間から差し引く時間</span></label>
+                        <input type="number" id="engTurnTimeMarginMs" value="500" min="0" step="100" style="width:70px; text-align:right;">
+                    </div>
+                    <div class="settings-section-title">リソース</div>
+                    <div class="row">
+                        <label>スレッド数 (THREAD_NUM)</label>
+                        <input type="number" id="engThreads" value="1" min="1">
+                    </div>
+                    <div id="iosThreadNotice" style="display:none; margin:-2px 0 8px; font-size:11px; color:#64748b;">
+                        iOSではマルチスレッドは使えません
                     </div>
                     <div class="row">
                         <label>ハッシュサイズ(KB) (HASH_SIZE)</label>

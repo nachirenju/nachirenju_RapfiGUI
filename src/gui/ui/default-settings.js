@@ -15,6 +15,8 @@ export function installDefaultEngineSettings(app) {
         if (!confirm("詳細設定（Engine/解析）を初期値に戻しますか？\n(保存ボタンを押すまで確定されません)")) {
             return;
         }
+        document.getElementById('openingRule').value = 'standard';
+        app.updateOpeningRuleUi();
         document.getElementById('engMaxMoves').value = 150;
         document.getElementById('engThreads').value = 1;
         document.getElementById('engMaxNodes').value = 0;
