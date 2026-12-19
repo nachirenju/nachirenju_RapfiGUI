@@ -60,53 +60,25 @@ export function installTaraguchiUiMethods(proto) {
     };
 
     /**
-     * 対局開始前のチェック。Taraguchi-10 は空の盤面から始めるため、石があればリセットを確認する。
-     * 開始してよければ true。
-     */
-    /**
-     * 「対局開始」（盤面に石があるときは「新規開始」）を押したときの準備。
-     * Taraguchi-10 は空の盤面から始めるので、確認なしでリセットする（ボタン名が「新規開始」になっている）。
+     * 「対局開始」を押したときの準備。Taraguchi-10 では今の局面から始める。
+     * - 空の盤面: 開局の最初から
+     * - 5手以上: 開局は済んでいるので、通常の対局として続ける（戻り値 'standard'）
+     * - 5手未満で開局の途中として成り立つ局面: 開局（交換・着手範囲）の続きから
+     * - それ以外: 開局にならないので、確認のうえ盤面をリセットして最初から
+     * 開始しない場合は null、開始する場合は送るルール名を返す。
      */
     proto.prepareTaraguchiStart = function() {
         this.taraguchiState = null;
         this.taraguchiOfferDraft = [];
-        if (this.getOpeningRuleSetting() !== OPENING_RULES.TARAGUCHI10) return true;
-        if (this.moveHistory.length === 0) return true;
+        const rule = this.getOpeningRuleSetting();
+        if (rule !== OPENING_RULES.TARAGUCHI10) return rule;
+        const len = this.moveHistory.length;
+        if (len >= 5) return OPENING_RULES.STANDARD;
+        if (len === 0 || isResumableOpening(this.moveHistory)) return rule;
+        if (!confirm('この局面はTaraguchi-10の開局になっていません。盤面をリセットして対局を開始しますか？')) return null;
         this.resetBoard();
         this.fullGameHistory = [];
-        return true;
-    };
-
-    /**
-     * 今の局面から始められるか。
-     * 5手以上なら通常の対局として続け、5手未満なら開局（交換・着手範囲）の途中から続ける。
-     */
-    proto.canStartTaraguchiFromHere = function() {
-        if (this.gameActive || this.getOpeningRuleSetting() !== OPENING_RULES.TARAGUCHI10) return false;
-        return this.moveHistory.length >= 5 || isResumableOpening(this.moveHistory);
-    };
-
-    proto.startGameFromCurrentPosition = function() {
-        if (!this.canStartTaraguchiFromHere()) return;
-        this.startGame({ fromCurrentPosition: true });
-    };
-
-    /** 終局後、Taraguchi-10 では開始ボタンを「新規開始」と「この局面から」に分ける。 */
-    proto.updateTaraguchiStartButtons = function() {
-        const startBtn = this.gameControlBtn || document.getElementById('btnStart');
-        const fromHereBtn = document.getElementById('btnStartFromHere');
-        if (!startBtn || !fromHereBtn) return;
-        const row = startBtn.closest('.nav-row-actions');
-        const split = !this.gameActive
-            && this.getOpeningRuleSetting() === OPENING_RULES.TARAGUCHI10
-            && this.moveHistory.length > 0;
-        if (!this.gameActive) {
-            startBtn.textContent = this.translateUiText(split ? '新規開始' : '対局開始');
-        }
-        const showFromHere = split && this.canStartTaraguchiFromHere();
-        fromHereBtn.style.display = showFromHere ? '' : 'none';
-        fromHereBtn.disabled = !this.engineReady;
-        row?.classList.toggle('tg-ended', showFromHere);
+        return rule;
     };
 
     // ---------------------------------------------------------

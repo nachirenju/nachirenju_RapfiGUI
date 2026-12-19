@@ -29,7 +29,6 @@ export function installLanguageMethods(proto) {
                 btn.classList.add('start-action');
                 btn.disabled = !this.engineReady;
             }
-            if (this.updateTaraguchiStartButtons) this.updateTaraguchiStartButtons();
         
     };
 }
